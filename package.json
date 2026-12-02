@@ -5,7 +5,10 @@
   "scripts": {
     "dev": "next dev -p 3088",
     "build": "next build",
-    "start": "next start -p 3088"
+    "start": "next start"
+  },
+  "engines": {
+    "node": ">=20.10.0"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
