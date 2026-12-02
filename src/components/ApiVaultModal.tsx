@@ -1,6 +1,9 @@
 "use client";
 
 import React, { useState } from "react";
+import { clearFeedCache } from "@/lib/apitube";
+
+const IS_STATIC_HOST = process.env.NEXT_PUBLIC_STATIC_HOST === "1";
 
 interface ApiVaultModalProps {
   open: boolean;
@@ -34,15 +37,53 @@ export function ApiVaultModal({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const rawKey = apiKeyInput.trim();
+    if (!rawKey || rawKey === "YOUR_API_KEY" || rawKey.length < 8) {
+      setFeedback({
+        ok: false,
+        text: "Please enter a valid APITube API key (at least 8 characters).",
+      });
+      return;
+    }
+
     setLoading(true);
     setFeedback(null);
+
+    if (IS_STATIC_HOST) {
+      try {
+        localStorage.setItem("lombard_apitube_key", rawKey);
+        clearFeedCache();
+        let msg = "Saved APITube key to browser vault. Switching wire to live mode.";
+        try {
+          const testUrl = new URL("https://api.apitube.io/v1/news/everything");
+          testUrl.searchParams.set("api_key", rawKey);
+          testUrl.searchParams.set("per_page", "1");
+          const ping = await fetch(testUrl.toString(), {
+            headers: { Accept: "application/json" },
+          });
+          if (ping.ok) {
+            msg =
+              "Verified live against api.apitube.io/v1/news/everything. Wire is now streaming live.";
+          }
+        } catch {
+          // CORS or offline fallback handled in feed fetch
+        }
+        setApiKeyInput("");
+        setFeedback({ ok: true, text: msg });
+        onKeyUpdated();
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     try {
       const res = await fetch("/api/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "save",
-          apiKey: apiKeyInput,
+          apiKey: rawKey,
           persistLocal,
         }),
       });
@@ -70,11 +111,16 @@ export function ApiVaultModal({
   const handleDisconnect = async () => {
     setLoading(true);
     try {
-      await fetch("/api/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "clear" }),
-      });
+      if (IS_STATIC_HOST) {
+        localStorage.removeItem("lombard_apitube_key");
+        clearFeedCache();
+      } else {
+        await fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "clear" }),
+        });
+      }
       setFeedback({
         ok: true,
         text: "Session key cleared. Showing sample wire dispatches.",
@@ -121,7 +167,6 @@ export function ApiVaultModal({
         </div>
 
         <div className="p-6 space-y-5">
-          {/* Feed Connection Ledger Row */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-y border-paper-rule py-2.5 text-xs">
             <div>
               <span className="font-semibold text-ink">
@@ -133,13 +178,15 @@ export function ApiVaultModal({
                 {keySource === "env"
                   ? ".env.local"
                   : keySource === "session"
-                  ? "Server Session"
+                  ? IS_STATIC_HOST
+                    ? "Browser Vault"
+                    : "Server Session"
                   : "No key set"}
                 )
               </span>
             </div>
             <span className="font-mono text-[11px] text-ink-muted">
-              Server Cache: {cacheStatus} (3-min TTL)
+              Cache: {cacheStatus} (3-min TTL)
             </span>
           </div>
 
@@ -148,7 +195,7 @@ export function ApiVaultModal({
               htmlFor="apitube-key-input"
               className="block text-xs font-medium text-ink-body"
             >
-              APITube API Key (stored server-side, replaces{" "}
+              APITube API Key (replaces{" "}
               <code className="font-mono text-claret">YOUR_API_KEY</code>)
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
@@ -170,15 +217,22 @@ export function ApiVaultModal({
             </div>
 
             <div className="flex items-center justify-between pt-1">
-              <label className="inline-flex items-center gap-2 text-xs text-ink-muted cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={persistLocal}
-                  onChange={(e) => setPersistLocal(e.target.checked)}
-                  className="accent-claret"
-                />
-                Write key to local <code className="font-mono text-ink">.env.local</code>
-              </label>
+              {!IS_STATIC_HOST ? (
+                <label className="inline-flex items-center gap-2 text-xs text-ink-muted cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={persistLocal}
+                    onChange={(e) => setPersistLocal(e.target.checked)}
+                    className="accent-claret"
+                  />
+                  Write key to local{" "}
+                  <code className="font-mono text-ink">.env.local</code>
+                </label>
+              ) : (
+                <span className="text-xs text-ink-muted">
+                  Stored locally in this browser only.
+                </span>
+              )}
 
               {keySource === "session" && (
                 <button
@@ -186,7 +240,7 @@ export function ApiVaultModal({
                   onClick={handleDisconnect}
                   className="text-xs text-ledger-down underline hover:no-underline cursor-pointer"
                 >
-                  Clear saved session key
+                  Clear saved key
                 </button>
               )}
             </div>
@@ -204,11 +258,14 @@ export function ApiVaultModal({
             </div>
           )}
 
-          {/* cURL Request Block */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-ink-body">
-                Upstream Query (<code className="font-mono">api.apitube.io/v1/news/everything</code>)
+                Upstream Query (
+                <code className="font-mono">
+                  api.apitube.io/v1/news/everything
+                </code>
+                )
               </span>
               <button
                 type="button"

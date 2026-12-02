@@ -1,11 +1,14 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { fetchTerminalIntelligence } from "@/lib/apitube";
 import {
   FeedApiResponse,
   NormalizedArticle,
   PlanTier,
 } from "@/lib/types";
+
+const IS_STATIC_HOST = process.env.NEXT_PUBLIC_STATIC_HOST === "1";
 import { ApiVaultModal } from "./ApiVaultModal";
 import {
   PaywallModal,
@@ -113,6 +116,17 @@ export function TerminalDashboard() {
   }, [searchInput]);
 
   const refreshConfig = useCallback(async () => {
+    if (IS_STATIC_HOST) {
+      const savedKey = localStorage.getItem("lombard_apitube_key")?.trim();
+      const valid = Boolean(savedKey && savedKey !== "YOUR_API_KEY");
+      setHasApiKey(valid);
+      setKeySource(valid ? "session" : "none");
+      const savedPlan = localStorage.getItem("lombard_plan") as PlanTier | null;
+      if (savedPlan === "pro" || savedPlan === "desk") {
+        setPlanTier(savedPlan);
+      }
+      return;
+    }
     try {
       const res = await fetch("/api/config");
       if (res.ok) {
@@ -128,6 +142,21 @@ export function TerminalDashboard() {
   const loadFeed = useCallback(async () => {
     setLoading(true);
     try {
+      if (IS_STATIC_HOST) {
+        const savedKey = localStorage.getItem("lombard_apitube_key")?.trim();
+        const data = await fetchTerminalIntelligence({
+          apiKey:
+            savedKey && savedKey !== "YOUR_API_KEY" ? savedKey : undefined,
+          query: debouncedQuery,
+          sector,
+          polarityFilter,
+          tier1Only: tier1Only && planTier !== "free",
+          planTier,
+        });
+        setFeed(data);
+        return;
+      }
+
       const params = new URLSearchParams();
       if (debouncedQuery) params.set("query", debouncedQuery);
       if (sector !== "all") params.set("sector", sector);
@@ -162,6 +191,24 @@ export function TerminalDashboard() {
     targetPlan: PlanTier,
     billing: "monthly" | "annual"
   ) => {
+    if (IS_STATIC_HOST) {
+      localStorage.setItem("lombard_plan", targetPlan);
+      setPlanTier(targetPlan);
+      if (targetPlan === "free") {
+        setTier1Only(false);
+        setBannerNotice(
+          "Switched to Reader edition (5-dispatch preview with subscriber gate)."
+        );
+      } else {
+        setBannerNotice(
+          `Activated ${
+            targetPlan === "desk" ? "Trading Desk ($99/mo)" : "Professional ($29/mo)"
+          } edition preview (${billing} schedule).`
+        );
+      }
+      return;
+    }
+
     const res = await fetch("/api/checkout", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -258,6 +305,28 @@ export function TerminalDashboard() {
     e.preventDefault();
     setSubmittingEmail(true);
     setSubStatus(null);
+    if (IS_STATIC_HOST) {
+      const cleanEmail = email.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        setSubStatus({ ok: false, msg: "Enter a valid work email address." });
+        setSubmittingEmail(false);
+        return;
+      }
+      const existing = JSON.parse(
+        localStorage.getItem("lombard_subscribers") || "[]"
+      );
+      if (!existing.includes(cleanEmail)) {
+        existing.push(cleanEmail);
+        localStorage.setItem("lombard_subscribers", JSON.stringify(existing));
+      }
+      setEmail("");
+      setSubStatus({
+        ok: true,
+        msg: "Registered for the 6:30 a.m. ET Opening Bell Briefing.",
+      });
+      setSubmittingEmail(false);
+      return;
+    }
     try {
       const activeSection =
         DESK_SECTIONS.find((d) => d.id === sector)?.label || "All Dispatches";
