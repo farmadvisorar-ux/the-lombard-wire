@@ -328,59 +328,75 @@ async function fetchLivePublicBlendedFeed(): Promise<NormalizedArticle[]> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 3200);
     const res = await fetch(
-      "https://min-api.cryptocompare.com/data/v2/news/?lang=EN",
+      "https://hn.algolia.com/api/v1/search_by_date?query=%22NVIDIA%22%20OR%20%22OpenAI%22%20OR%20%22Apple%22%20OR%20%22Microsoft%22%20OR%20%22Bitcoin%22%20OR%20%22Wall%20Street%22&tags=story&hitsPerPage=8",
       { signal: controller.signal }
     );
     clearTimeout(timeout);
 
     if (res.ok) {
       const json = await res.json();
-      const items = Array.isArray(json?.Data) ? json.Data.slice(0, 8) : [];
+      const items = Array.isArray(json?.hits) ? json.hits.slice(0, 8) : [];
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       items.forEach((item: any, i: number) => {
         const title = String(item?.title || "").trim();
-        const body = String(item?.body || "").replace(/\s+/g, " ").trim().slice(0, 260);
-        if (!title) return;
-        const tone = scoreHeadlineTone(`${title} ${body}`);
-        const pubIso = item?.published_on
-          ? new Date(Number(item.published_on) * 1000).toISOString()
+        const urlStr = String(item?.url || "").trim();
+        if (!title || !urlStr) return;
+        const tone = scoreHeadlineTone(title);
+        const pubIso = item?.created_at
+          ? new Date(item.created_at).toISOString()
           : new Date().toISOString();
-        const sourceName = String(item?.source_info?.name || item?.source || "Market Wire");
-        let domain = "coindesk.com";
+        let domain = "techwire.io";
         try {
-          domain = new URL(item?.url || "https://coindesk.com").hostname.replace(/^www\./, "");
+          domain = new URL(urlStr).hostname.replace(/^www\./, "");
         } catch {
-          domain = "coindesk.com";
+          domain = "techwire.io";
         }
-        const entities: EntityTag[] = [{ name: "Bitcoin", ticker: "BTC", type: "brand", count: 2 }];
-        if (/eth/i.test(title)) {
-          entities.push({ name: "Ethereum", ticker: "ETH", type: "brand", count: 2 });
+        const sourceName = domain
+          .split(".")[0]
+          .replace(/^\w/, (c) => c.toUpperCase());
+
+        const entities: EntityTag[] = [];
+        for (const [kw, ticker] of Object.entries(KNOWN_TICKERS)) {
+          if (title.toLowerCase().includes(kw)) {
+            entities.push({
+              name: kw.toUpperCase(),
+              ticker,
+              type: "organization",
+              count: 1,
+            });
+            if (entities.length >= 3) break;
+          }
         }
-        if (/etf|blackrock|sec|institutional/i.test(title + body)) {
-          entities.push({ name: "Coinbase", ticker: "COIN", type: "organization", count: 1 });
+        if (entities.length === 0) {
+          entities.push({
+            name: "Tech & Compute",
+            ticker: "QQQ",
+            type: "organization",
+            count: 1,
+          });
         }
 
         liveAdditions.push({
-          id: `live_pub_${item?.id || i}`,
+          id: `live_hn_${item?.objectID || i}`,
           title,
-          snippet: body,
-          url: String(item?.url || "https://www.coindesk.com"),
-          imageUrl: String(
-            item?.imageurl || FALLBACK_IMAGES[i % FALLBACK_IMAGES.length]
-          ),
+          snippet: `Live breaking technology & market dispatch sourced via ${domain} (${
+            item?.points || 12
+          } desk signals tracked).`,
+          url: urlStr,
+          imageUrl: FALLBACK_IMAGES[i % FALLBACK_IMAGES.length],
           publishedAt: pubIso,
           readTimeMin: 3,
           source: {
             name: sourceName,
             domain,
-            oprScore: 8.1,
+            oprScore: 8.0,
             countryCode: "US",
             tier: "Tier-2 Verified",
           },
           sentiment: {
             polarity: tone.polarity,
             score: tone.score,
-            confidence: 86,
+            confidence: 85,
             marketSignal:
               tone.score >= 0.65
                 ? "STRONG BULLISH"
@@ -391,16 +407,20 @@ async function fetchLivePublicBlendedFeed(): Promise<NormalizedArticle[]> {
                 : "NEUTRAL",
           },
           entities,
-          categories: ["Digital Assets", "Live Wire"],
-          catalystType: classifyCatalyst(title, ["Digital Assets"]),
+          categories: ["Tech & Markets", "Live Wire"],
+          catalystType: classifyCatalyst(title, ["Tech & Markets"]),
           alphaTakeaway:
             tone.score >= 0.2
-              ? `Live wire momentum shows constructive digital-asset flow across ${sourceName} and spot liquidity venues.`
-              : `Elevated headline risk flagged on live digital-asset wire; watch BTC/COIN correlation at US equity open.`,
+              ? `Live breaking dispatch from ${domain} registers positive momentum for ${
+                  entities[0]?.ticker || "sector peers"
+                }.`
+              : `Monitor intraday volatility across ${
+                  entities[0]?.ticker || "linked tech equities"
+                } as coverage develops on ${domain}.`,
           bullCase:
-            "Sustained spot ETF demand and institutional custody inflows absorb short-term exchange supply.",
+            "Accelerating enterprise adoption and developer traction reinforce top-line revenue estimates.",
           bearCase:
-            "Regulatory headlines or funding-rate resets can trigger rapid intraday deleveraging.",
+            "Valuation multiples leave narrow margin for execution delays or competitive pricing shifts.",
           coverage: buildCoverageFromScore(tone.score, sourceName),
         });
       });
