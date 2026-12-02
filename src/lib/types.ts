@@ -9,12 +9,23 @@ export interface EntityTag {
   count: number;
 }
 
+export interface CoverageBreakdown {
+  outletCount: number;
+  bullishPct: number;
+  neutralPct: number;
+  bearishPct: number;
+  blindspotLabel?: "Institutional Blindspot" | "Retail Divergence" | "Consensus";
+  outlets: string[];
+}
+
 export interface NormalizedArticle {
   id: string;
   title: string;
   snippet: string;
   url: string;
+  imageUrl: string;
   publishedAt: string;
+  readTimeMin: number;
   source: {
     name: string;
     domain: string;
@@ -24,8 +35,8 @@ export interface NormalizedArticle {
   };
   sentiment: {
     polarity: SentimentPolarity;
-    score: number; // Signed score from -0.99 to +0.99
-    confidence: number; // 0 to 100
+    score: number;
+    confidence: number;
     marketSignal:
       | "STRONG BULLISH"
       | "BULLISH"
@@ -37,6 +48,39 @@ export interface NormalizedArticle {
   categories: string[];
   catalystType: string;
   alphaTakeaway: string;
+  bullCase: string;
+  bearCase: string;
+  coverage: CoverageBreakdown;
+}
+
+export interface StockUniverseItem {
+  ticker: string;
+  name: string;
+  sector:
+    | "Semiconductors"
+    | "Mega-Cap Tech"
+    | "Software & Cyber"
+    | "Financials"
+    | "Healthcare"
+    | "Energy & Power"
+    | "Digital Assets";
+  marketCapWeight: number; // Relative tile weight for Finviz treemap
+  price: number;
+  changePct: number;
+  sentimentScore: number; // -1 to +1 from news feed
+  newsCount24h: number;
+  quantScore: number; // 1.00 to 5.00 Seeking Alpha style
+  quantLabel: "Strong Buy" | "Buy" | "Hold" | "Sell";
+  sparkline: number[];
+}
+
+export interface MarketIndexQuote {
+  symbol: string;
+  label: string;
+  value: number;
+  changePct: number;
+  prefix?: string;
+  suffix?: string;
 }
 
 export interface LockedSignalTeaser {
@@ -67,8 +111,8 @@ export interface FeedAggregateMetrics {
 
 export interface FeedApiResponse {
   status: "ok" | "error";
-  mode: "live" | "demo";
-  cacheStatus: "HIT" | "MISS" | "DEMO";
+  mode: "live" | "live_public" | "demo";
+  cacheStatus: "HIT" | "MISS" | "PUBLIC_LIVE";
   cachedAt: string;
   tierApplied: PlanTier;
   requestedPerPage: number;

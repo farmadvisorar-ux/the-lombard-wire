@@ -3,40 +3,43 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { fetchTerminalIntelligence } from "@/lib/apitube";
 import {
+  BROKER_PARTNERS,
+  INITIAL_MARKET_INDICES,
+  STOCK_UNIVERSE,
+} from "@/lib/marketData";
+import {
   FeedApiResponse,
+  MarketIndexQuote,
   NormalizedArticle,
   PlanTier,
+  StockUniverseItem,
 } from "@/lib/types";
+import { ApiVaultModal } from "./ApiVaultModal";
+import { FinvizHeatmap } from "./FinvizHeatmap";
+import { PaywallModal } from "./PricingModalAndSection";
+import {
+  BlindspotsView,
+  BrokersAndEliteView,
+  QuantScreenerView,
+} from "./QuantScreenerAndBrokers";
+import { Sparkline } from "./Sparkline";
+import { StoryReaderDrawer } from "./StoryReaderDrawer";
 
 const IS_STATIC_HOST = process.env.NEXT_PUBLIC_STATIC_HOST === "1";
-import { ApiVaultModal } from "./ApiVaultModal";
-import {
-  PaywallModal,
-  PricingAndProfitabilitySection,
-} from "./PricingModalAndSection";
 
-const TAPE_TICKERS = [
-  { symbol: "NVDA", name: "NVIDIA", score: "+0.86", up: true },
-  { symbol: "LLY", name: "Eli Lilly", score: "+0.91", up: true },
-  { symbol: "BTC", name: "Bitcoin", score: "+0.79", up: true },
-  { symbol: "TSLA", name: "Tesla", score: "-0.76", up: false },
-  { symbol: "PANW", name: "Palo Alto", score: "+0.74", up: true },
-  { symbol: "RATES", name: "Federal Reserve", score: "-0.58", up: false },
-  { symbol: "ORCL", name: "Oracle", score: "+0.69", up: true },
-  { symbol: "AAPL", name: "Apple", score: "-0.44", up: false },
+type MainViewTab = "wire" | "heatmap" | "screener" | "blindspots" | "brokers";
+
+const SECTOR_PILLS = [
+  { id: "all", label: "All Markets" },
+  { id: "ai_semi", label: "Semis & Compute" },
+  { id: "megacap", label: "Big Tech" },
+  { id: "macro_rates", label: "Fed & Macro" },
+  { id: "ma_deals", label: "M&A Deals" },
+  { id: "crypto", label: "Crypto & ETFs" },
+  { id: "biotech_energy", label: "Biotech & Power" },
 ];
 
-const DESK_SECTIONS = [
-  { id: "all", label: "All Dispatches" },
-  { id: "ai_semi", label: "Semiconductors & Compute" },
-  { id: "megacap", label: "Large-Cap Tech" },
-  { id: "macro_rates", label: "Rates & Economy" },
-  { id: "ma_deals", label: "Deals & Filings" },
-  { id: "crypto", label: "Digital Assets" },
-  { id: "biotech_energy", label: "Health & Power" },
-];
-
-function formatRelativeTime(iso: string): string {
+function formatClockOrRelative(iso: string): string {
   const diffMs = Math.max(0, Date.now() - new Date(iso).getTime());
   const mins = Math.floor(diffMs / 60_000);
   if (mins < 1) return "Just now";
@@ -46,30 +49,8 @@ function formatRelativeTime(iso: string): string {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
-function formatToneLabel(score: number): {
-  text: string;
-  className: string;
-} {
-  const num = score > 0 ? `+${score.toFixed(2)}` : score.toFixed(2);
-  if (score >= 0.2) {
-    return {
-      text: `Tone ${num} Positive`,
-      className: "text-ledger-up",
-    };
-  }
-  if (score <= -0.2) {
-    return {
-      text: `Tone ${num} Negative`,
-      className: "text-ledger-down",
-    };
-  }
-  return {
-    text: `Tone ${num} Neutral`,
-    className: "text-ink-muted",
-  };
-}
-
 export function TerminalDashboard() {
+  const [activeView, setActiveView] = useState<MainViewTab>("wire");
   const [sector, setSector] = useState<string>("all");
   const [searchInput, setSearchInput] = useState<string>("");
   const [debouncedQuery, setDebouncedQuery] = useState<string>("");
@@ -79,12 +60,22 @@ export function TerminalDashboard() {
   const [tier1Only, setTier1Only] = useState<boolean>(false);
   const [planTier, setPlanTier] = useState<PlanTier>("free");
 
-  const [watchlist, setWatchlist] = useState<string[]>(["NVDA", "TSLA"]);
-  const [newTicker, setNewTicker] = useState<string>("");
-  const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
+  // Live market quotes + stock universe
+  const [indices, setIndices] = useState<MarketIndexQuote[]>(
+    INITIAL_MARKET_INDICES
+  );
+  const [stocks, setStocks] = useState<StockUniverseItem[]>(STOCK_UNIVERSE);
 
+  // Partner affiliate links (customizable by site owner)
+  const [partnerLinks, setPartnerLinks] = useState<Record<string, string>>(() =>
+    Object.fromEntries(BROKER_PARTNERS.map((b) => [b.id, b.defaultUrl]))
+  );
+
+  // Feed, active story reader & modals
   const [feed, setFeed] = useState<FeedApiResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [selectedArticle, setSelectedArticle] =
+    useState<NormalizedArticle | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean>(false);
   const [keySource, setKeySource] = useState<"env" | "session" | "none">(
     "none"
@@ -94,6 +85,7 @@ export function TerminalDashboard() {
   const [paywallReason, setPaywallReason] = useState<string | null>(null);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
 
+  // Newsletter bar
   const [email, setEmail] = useState<string>("");
   const [subStatus, setSubStatus] = useState<{
     ok: boolean;
@@ -101,19 +93,90 @@ export function TerminalDashboard() {
   } | null>(null);
   const [submittingEmail, setSubmittingEmail] = useState<boolean>(false);
 
-  const todayFormatted = new Intl.DateTimeFormat("en-US", {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-  }).format(new Date());
-
+  // Debounce search
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedQuery(searchInput.trim());
-    }, 280);
-    return () => clearTimeout(timer);
+    const t = setTimeout(() => setDebouncedQuery(searchInput.trim()), 260);
+    return () => clearTimeout(t);
   }, [searchInput]);
+
+  // Restore saved affiliate links + fetch live CoinGecko BTC/ETH/SOL prices
+  useEffect(() => {
+    try {
+      const rawAff = localStorage.getItem("finscope_partner_links");
+      if (rawAff) {
+        setPartnerLinks((prev) => ({ ...prev, ...JSON.parse(rawAff) }));
+      }
+    } catch {
+      // ignore
+    }
+
+    const fetchLiveCrypto = async () => {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
+        const res = await fetch(
+          "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana&vs_currencies=usd&include_24hr_change=true",
+          { signal: controller.signal }
+        );
+        clearTimeout(timer);
+        if (!res.ok) return;
+        const data = await res.json();
+
+        setIndices((prev) =>
+          prev.map((idx) => {
+            if (idx.symbol === "BTC" && data?.bitcoin?.usd) {
+              return {
+                ...idx,
+                value: Math.round(data.bitcoin.usd),
+                changePct: Number(
+                  (data.bitcoin.usd_24h_change ?? idx.changePct).toFixed(2)
+                ),
+              };
+            }
+            if (idx.symbol === "ETH" && data?.ethereum?.usd) {
+              return {
+                ...idx,
+                value: Math.round(data.ethereum.usd),
+                changePct: Number(
+                  (data.ethereum.usd_24h_change ?? idx.changePct).toFixed(2)
+                ),
+              };
+            }
+            if (idx.symbol === "SOL" && data?.solana?.usd) {
+              return {
+                ...idx,
+                value: Number(data.solana.usd.toFixed(2)),
+                changePct: Number(
+                  (data.solana.usd_24h_change ?? idx.changePct).toFixed(2)
+                ),
+              };
+            }
+            return idx;
+          })
+        );
+
+        if (data?.bitcoin?.usd) {
+          setStocks((prev) =>
+            prev.map((s) =>
+              s.ticker === "BTC"
+                ? {
+                    ...s,
+                    price: Math.round(data.bitcoin.usd),
+                    changePct: Number(
+                      (data.bitcoin.usd_24h_change ?? s.changePct).toFixed(2)
+                    ),
+                  }
+                : s
+            )
+          );
+        }
+      } catch {
+        // graceful offline fallback
+      }
+    };
+
+    fetchLiveCrypto();
+  }, []);
 
   const refreshConfig = useCallback(async () => {
     if (IS_STATIC_HOST) {
@@ -196,14 +259,14 @@ export function TerminalDashboard() {
       setPlanTier(targetPlan);
       if (targetPlan === "free") {
         setTier1Only(false);
-        setBannerNotice(
-          "Switched to Reader edition (5-dispatch preview with subscriber gate)."
-        );
+        setBannerNotice("Switched back to Basic Free view (Ad-supported).");
       } else {
         setBannerNotice(
           `Activated ${
-            targetPlan === "desk" ? "Trading Desk ($99/mo)" : "Professional ($29/mo)"
-          } edition preview (${billing} schedule).`
+            targetPlan === "desk"
+              ? "Institutional Desk ($99/mo)"
+              : "FinScope Elite ($29/mo)"
+          } — ads removed, Quant scores & full wire unlocked.`
         );
       }
       return;
@@ -222,73 +285,56 @@ export function TerminalDashboard() {
     setPlanTier(targetPlan);
     if (targetPlan === "free") {
       setTier1Only(false);
-      setBannerNotice(
-        "Switched to Reader edition (5-dispatch preview with subscriber gate)."
-      );
+      setBannerNotice("Switched back to Basic Free view.");
     } else {
       setBannerNotice(
-        data.message ||
-          `Active edition: ${
-            targetPlan === "desk" ? "Trading Desk" : "Professional"
-          }.`
+        `Activated ${
+          targetPlan === "desk" ? "Institutional Desk" : "FinScope Elite"
+        } — ads removed, Quant scores & full wire unlocked.`
       );
     }
   };
 
-  const handleAddWatchlist = (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = newTicker.trim().toUpperCase().replace(/^\$/, "");
-    if (!clean) return;
-    if (watchlist.includes(clean)) {
-      setNewTicker("");
-      return;
+  const handleSavePartnerLinks = (links: Record<string, string>) => {
+    setPartnerLinks(links);
+    try {
+      localStorage.setItem("finscope_partner_links", JSON.stringify(links));
+    } catch {
+      // ignore
     }
-    if (planTier === "free" && watchlist.length >= 2) {
-      openPaywall(
-        "Reader accounts include two saved watchlist tickers. Subscribe to Professional for unlimited company tracking."
-      );
-      return;
-    }
-    setWatchlist((prev) => [...prev, clean]);
-    setNewTicker("");
   };
 
-  const handleToggleTier1 = () => {
+  const handleFilterWireByTicker = (ticker: string) => {
+    setActiveView("wire");
+    setSector("all");
+    setSearchInput(ticker);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleExportWireCsv = () => {
     if (planTier === "free") {
       openPaywall(
-        "Filtering dispatches exclusively to major global publications (PageRank 8.0+) requires a Professional subscription."
-      );
-      return;
-    }
-    setTier1Only((prev) => !prev);
-  };
-
-  const handleExportCsv = () => {
-    if (planTier === "free") {
-      openPaywall(
-        "CSV ledger downloads are included with Professional ($29/mo) and Trading Desk subscriptions."
+        "Exporting real-time News Wire CSV files requires FinScope Elite ($29/mo)."
       );
       return;
     }
     if (!feed?.articles.length) return;
     const headers = [
       "published_at",
-      "tone_polarity",
-      "tone_score",
-      "topic",
-      "publication",
+      "source",
       "pagerank",
-      "companies",
+      "sentiment_score",
+      "signal",
+      "tickers",
       "headline",
       "url",
     ];
     const rows = feed.articles.map((a) => [
       a.publishedAt,
-      a.sentiment.polarity,
-      a.sentiment.score,
-      a.catalystType,
       `"${a.source.name.replace(/"/g, '""')}"`,
       a.source.oprScore,
+      a.sentiment.score,
+      a.sentiment.marketSignal,
       `"${a.entities.map((e) => e.ticker || e.name).join("; ")}"`,
       `"${a.title.replace(/"/g, '""')}"`,
       a.url,
@@ -297,7 +343,7 @@ export function TerminalDashboard() {
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `lombard-wire-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `finscope-wire-${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
   };
 
@@ -306,899 +352,897 @@ export function TerminalDashboard() {
     setSubmittingEmail(true);
     setSubStatus(null);
     if (IS_STATIC_HOST) {
-      const cleanEmail = email.trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-        setSubStatus({ ok: false, msg: "Enter a valid work email address." });
+      const clean = email.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+        setSubStatus({ ok: false, msg: "Enter a valid email address." });
         setSubmittingEmail(false);
         return;
       }
-      const existing = JSON.parse(
+      const list = JSON.parse(
         localStorage.getItem("lombard_subscribers") || "[]"
       );
-      if (!existing.includes(cleanEmail)) {
-        existing.push(cleanEmail);
-        localStorage.setItem("lombard_subscribers", JSON.stringify(existing));
+      if (!list.includes(clean)) {
+        list.push(clean);
+        localStorage.setItem("lombard_subscribers", JSON.stringify(list));
       }
       setEmail("");
       setSubStatus({
         ok: true,
-        msg: "Registered for the 6:30 a.m. ET Opening Bell Briefing.",
+        msg: "Subscribed to the 6:30 AM Pre-Market Brief.",
       });
       setSubmittingEmail(false);
       return;
     }
     try {
-      const activeSection =
-        DESK_SECTIONS.find((d) => d.id === sector)?.label || "All Dispatches";
       const res = await fetch("/api/subscribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, focus: activeSection }),
+        body: JSON.stringify({ email, focus: sector }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        setSubStatus({
-          ok: false,
-          msg: data.error || "Enter a valid email address.",
-        });
+        setSubStatus({ ok: false, msg: data.error || "Invalid email." });
       } else {
         setEmail("");
         setSubStatus({ ok: true, msg: data.message });
       }
     } catch {
-      setSubStatus({ ok: false, msg: "Connection error. Please try again." });
+      setSubStatus({ ok: false, msg: "Network error." });
     } finally {
       setSubmittingEmail(false);
     }
   };
 
-  const toggleSaveArticle = (id: string) => {
-    setSavedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const metrics = feed?.metrics;
+  const primaryBrokerUrl =
+    partnerLinks.ibkr || BROKER_PARTNERS[0].defaultUrl;
+  const articles = feed?.articles || [];
+  const heroArticle = articles[0] || null;
+  const secondaryGridArticles = articles.slice(1, 5);
+  const topQuantMovers = [...stocks]
+    .sort((a, b) => b.quantScore - a.quantScore)
+    .slice(0, 7);
 
   return (
-    <div className="min-h-screen flex flex-col bg-paper text-ink">
-      {/* Top Market Tone Tape */}
-      <div className="border-b border-paper-rule bg-paper-warm px-4 sm:px-8 py-1.5 overflow-x-auto">
-        <div className="mx-auto max-w-[1320px] flex items-center justify-between gap-6 min-w-max text-[11px] font-mono tabular-nums">
-          <span className="uppercase tracking-[0.12em] font-sans font-semibold text-ink-muted">
-            Desk Tone Index
-          </span>
-          <div className="flex items-center divide-x divide-paper-rule">
-            {TAPE_TICKERS.map((item) => {
-              const active =
-                searchInput.toUpperCase() === item.symbol ||
-                searchInput.toUpperCase() === item.name.toUpperCase();
-              return (
-                <button
-                  key={item.symbol}
-                  onClick={() => {
-                    if (active) {
-                      setSearchInput("");
-                    } else {
-                      setSector("all");
-                      setSearchInput(item.name);
-                    }
-                  }}
-                  className={`px-3 py-0.5 transition cursor-pointer ${
-                    active
-                      ? "bg-ink text-paper-light"
-                      : "hover:bg-paper-light text-ink"
-                  }`}
+    <div className="min-h-screen flex flex-col bg-slate-100 text-slate-900">
+      {/* 1. LIVE MARKET INDICES & CRYPTO TICKER BAR (Bloomberg / Finviz Dark Navy Strip) */}
+      <div className="bg-[#0B1220] text-slate-200 border-b border-slate-800 px-3 sm:px-6 py-1.5 overflow-x-auto">
+        <div className="mx-auto max-w-[1400px] flex items-center justify-between gap-6 min-w-max font-mono text-[11px] tabular-nums">
+          <div className="flex items-center gap-4">
+            {indices.map((q) => (
+              <button
+                key={q.symbol}
+                onClick={() =>
+                  handleFilterWireByTicker(
+                    q.symbol === "BTC" || q.symbol === "ETH" || q.symbol === "SOL"
+                      ? q.label
+                      : q.symbol === "US10Y"
+                      ? "Treasury"
+                      : ""
+                  )
+                }
+                className="inline-flex items-center gap-1.5 hover:text-white cursor-pointer"
+              >
+                <span className="font-bold text-slate-300">{q.label}</span>
+                <span className="text-white">
+                  {q.prefix || ""}
+                  {q.value.toLocaleString()}
+                  {q.suffix || ""}
+                </span>
+                <span
+                  className={
+                    q.changePct >= 0
+                      ? "text-emerald-400 font-semibold"
+                      : "text-rose-400 font-semibold"
+                  }
                 >
-                  <span className="font-semibold">{item.symbol}</span>{" "}
-                  <span
-                    className={
-                      active
-                        ? "text-paper-light"
-                        : item.up
-                        ? "text-ledger-up"
-                        : "text-ledger-down"
-                    }
-                  >
-                    {item.score}
-                  </span>
-                </button>
-              );
-            })}
+                  {q.changePct >= 0 ? `+${q.changePct}%` : `${q.changePct}%`}
+                </span>
+              </button>
+            ))}
           </div>
+
+          <button
+            onClick={() => setVaultOpen(true)}
+            className="text-[11px] text-sky-300 hover:text-white underline cursor-pointer shrink-0"
+          >
+            {hasApiKey
+              ? "Feed: APITube Live Connected"
+              : "Feed: Live Market Stream · Connect APITube Key"}
+          </button>
         </div>
       </div>
 
-      {/* Classic Broadsheet Masthead */}
-      <header className="mx-auto w-full max-w-[1320px] px-4 sm:px-8 pt-6 pb-4">
-        <div className="grid grid-cols-1 md:grid-cols-12 items-end gap-4 pb-5 border-b-2 border-ink">
-          {/* Left Dateline & Wire Status */}
-          <div className="md:col-span-4 space-y-1 text-xs text-ink-muted">
-            <div className="uppercase tracking-[0.1em] font-semibold text-ink text-[11px]">
-              New York · London · Tokyo
-            </div>
-            <div>{todayFormatted}</div>
-            <div className="pt-0.5">
-              <button
-                onClick={() => setVaultOpen(true)}
-                className="font-mono text-[11px] text-claret underline hover:no-underline cursor-pointer"
-              >
-                {feed?.mode === "live"
-                  ? "Wire: Live APITube Stream"
-                  : "Wire: Sample Edition (Connect API Key)"}
-              </button>
-            </div>
-          </div>
-
-          {/* Center Editorial Flag */}
-          <div className="md:col-span-4 text-left md:text-center">
-            <h1 className="font-serif text-4xl sm:text-[44px] leading-none font-bold tracking-tight text-ink">
-              The Lombard Wire
-            </h1>
-            <p className="font-serif italic text-sm text-ink-body mt-1.5">
-              Global Market Dispatches, Corporate Filings &amp; Desk Ledger
-            </p>
-          </div>
-
-          {/* Right Subscription & Export Actions */}
-          <div className="md:col-span-4 flex items-center md:justify-end gap-3 flex-wrap">
+      {/* 2. PRIMARY PORTAL HEADER & 5-VIEW NAVIGATION */}
+      <header className="sticky top-0 z-30 bg-white border-b border-slate-300 shadow-sm">
+        <div className="mx-auto max-w-[1400px] px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          {/* Brand + Global Ticker Search */}
+          <div className="flex items-center gap-5 flex-1 min-w-[260px]">
             <button
-              onClick={handleExportCsv}
-              className="border border-paper-rule bg-paper-light px-3 py-2 text-xs font-medium text-ink hover:border-ink transition cursor-pointer"
+              onClick={() => {
+                setActiveView("wire");
+                setSearchInput("");
+                setSector("all");
+              }}
+              className="text-left cursor-pointer shrink-0"
             >
-              Export CSV{planTier === "free" ? " (Pro)" : ""}
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-xl sm:text-2xl font-black tracking-tight text-slate-900">
+                  FinScope
+                </span>
+                <span className="bg-blue-700 text-white px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase">
+                  MARKETS
+                </span>
+              </div>
             </button>
 
-            <a
-              href="#pricing"
-              className="text-xs font-medium text-ink-body hover:text-ink underline underline-offset-4 px-1"
+            <div className="relative flex-1 max-w-md">
+              <label htmlFor="global-portal-search" className="sr-only">
+                Search ticker, company, or news catalyst
+              </label>
+              <input
+                id="global-portal-search"
+                type="text"
+                value={searchInput}
+                onChange={(e) => {
+                  setSearchInput(e.target.value);
+                  if (activeView !== "wire") setActiveView("wire");
+                }}
+                placeholder="Search quote, company, or news (NVDA, LLY, Fed, M&A)..."
+                className="w-full border border-slate-300 bg-slate-50 focus:bg-white px-3 py-1.5 text-xs text-slate-900 placeholder-slate-500 focus:border-blue-700 focus:outline-none"
+              />
+              {searchInput && (
+                <button
+                  onClick={() => setSearchInput("")}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-mono text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Right Header Monetization & Owner Controls */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              onClick={() => setVaultOpen(true)}
+              className="border border-slate-300 bg-slate-50 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
             >
-              Rates
-            </a>
+              API &amp; Affiliates
+            </button>
+
+            <button
+              onClick={handleExportWireCsv}
+              className="hidden sm:inline-block border border-slate-300 bg-white hover:border-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-800 cursor-pointer"
+            >
+              Export CSV{planTier === "free" ? " (Elite)" : ""}
+            </button>
 
             {planTier === "free" ? (
               <button
                 onClick={() =>
                   openPaywall(
-                    "Subscribe to Professional ($29/mo) for 25-story wire sweeps, major-press filters, and CSV downloads."
+                    "Upgrade to FinScope Elite ($29/mo) for ad-free browsing, 25-row live APITube wire sweeps, and full Quant Ratings."
                   )
                 }
-                className="bg-claret px-4 py-2 text-xs font-semibold uppercase tracking-wider text-white hover:bg-claret-dark transition cursor-pointer"
+                className="bg-blue-700 hover:bg-blue-800 text-white px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider cursor-pointer"
               >
-                Subscribe · $29/mo
+                Go Elite · $29/mo
               </button>
             ) : (
-              <div className="inline-flex items-center gap-2 border border-ink bg-paper-light px-3 py-1.5 text-xs">
-                <span className="font-semibold uppercase tracking-wider text-claret">
-                  {planTier === "desk" ? "Desk Edition" : "Professional"}
+              <div className="inline-flex items-center gap-2 border-2 border-blue-700 bg-blue-50 px-2.5 py-1 text-xs">
+                <span className="font-bold text-blue-900 uppercase">
+                  {planTier === "desk" ? "Desk Plan" : "Elite Active"}
                 </span>
                 <button
                   onClick={() => handleSelectPlan("free", "monthly")}
-                  className="text-[11px] text-ink-muted underline hover:text-ink cursor-pointer"
+                  className="text-[11px] text-slate-600 underline hover:text-slate-900 cursor-pointer"
                 >
-                  Reader view
+                  Free view
                 </button>
               </div>
             )}
           </div>
         </div>
 
-        {/* Double-Ruled Section Navigation */}
+        {/* Finviz / Seeking Alpha Primary Navigation Tabs */}
         <nav
-          aria-label="Editorial desks"
-          className="flex items-center justify-between gap-4 border-b border-ink py-2.5 overflow-x-auto"
+          aria-label="Primary sections"
+          className="bg-slate-900 text-slate-200 px-3 sm:px-6 overflow-x-auto"
         >
-          <div className="flex items-center gap-5 min-w-max">
-            {DESK_SECTIONS.map((d) => {
-              const active = sector === d.id && !searchInput;
-              return (
+          <div className="mx-auto max-w-[1400px] flex items-center justify-between min-w-max">
+            <div className="flex items-center">
+              {(
+                [
+                  { id: "wire", label: "News & Live Wire" },
+                  { id: "heatmap", label: "Market Heatmap" },
+                  { id: "screener", label: "Quant Screener (24)" },
+                  { id: "blindspots", label: "Media Blindspots" },
+                  { id: "brokers", label: "Brokers & Elite Pricing" },
+                ] as const
+              ).map((tab) => (
                 <button
-                  key={d.id}
-                  onClick={() => {
-                    setSearchInput("");
-                    setSector(d.id);
-                  }}
-                  className={`text-xs tracking-wide transition cursor-pointer pb-0.5 ${
-                    active
-                      ? "font-bold text-claret border-b-2 border-claret"
-                      : "font-medium text-ink-body hover:text-ink"
+                  key={tab.id}
+                  onClick={() => setActiveView(tab.id)}
+                  className={`px-4 py-2.5 text-xs font-bold uppercase tracking-wider border-b-2 transition cursor-pointer ${
+                    activeView === tab.id
+                      ? "border-amber-400 bg-slate-800 text-white"
+                      : "border-transparent text-slate-300 hover:text-white hover:bg-slate-800/60"
                   }`}
                 >
-                  {d.label}
+                  {tab.label}
                 </button>
-              );
-            })}
-          </div>
+              ))}
+            </div>
 
-          <button
-            onClick={() => loadFeed()}
-            disabled={loading}
-            className="text-[11px] font-mono text-ink-muted hover:text-ink shrink-0 cursor-pointer"
-          >
-            {loading ? "Updating..." : "Refresh Wire"}
-          </button>
+            <div className="hidden lg:flex items-center gap-3 text-[11px] font-mono text-slate-400">
+              <span>
+                Net Market Sentiment:{" "}
+                <strong
+                  className={
+                    (feed?.metrics.netSentiment ?? 0) >= 0.1
+                      ? "text-emerald-400"
+                      : (feed?.metrics.netSentiment ?? 0) <= -0.1
+                      ? "text-rose-400"
+                      : "text-slate-200"
+                  }
+                >
+                  {(feed?.metrics.netSentiment ?? 0) >= 0 ? "+" : ""}
+                  {(feed?.metrics.netSentiment ?? 0).toFixed(2)} (
+                  {feed?.metrics.regimeLabel || "Balanced"})
+                </strong>
+              </span>
+              <button
+                onClick={() => loadFeed()}
+                className="text-sky-400 hover:text-white cursor-pointer"
+              >
+                {loading ? "Syncing..." : "↻ Refresh"}
+              </button>
+            </div>
+          </div>
         </nav>
       </header>
 
-      {/* Notice Banners */}
-      {bannerNotice && (
-        <div className="mx-auto w-full max-w-[1320px] px-4 sm:px-8 mb-4">
-          <div className="flex items-center justify-between gap-3 border border-ink bg-paper-light px-4 py-2.5 text-xs text-ink">
-            <span>{bannerNotice}</span>
+      {/* Finviz-Style Top Sponsor Strip (Hidden automatically for Paid Elite Subscribers!) */}
+      {planTier === "free" && (
+        <div className="bg-amber-50 border-b border-amber-200 px-3 sm:px-6 py-2">
+          <div className="mx-auto max-w-[1400px] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="bg-amber-200 text-amber-950 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase">
+                Partner Offer
+              </span>
+              <a
+                href={primaryBrokerUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-slate-900 hover:text-blue-700 underline decoration-amber-400"
+              >
+                Interactive Brokers IBKR Pro: Earn 4.33% USD Cash Yield + Up to
+                $1,000 in IBKR Stock on Qualified Accounts →
+              </a>
+            </div>
             <button
-              onClick={() => setBannerNotice(null)}
-              aria-label="Dismiss notice"
-              className="font-mono text-ink-muted hover:text-ink cursor-pointer"
+              onClick={() =>
+                openPaywall(
+                  "Go 100% Ad-Free and unlock full 25-row APITube wire sweeps with FinScope Elite."
+                )
+              }
+              className="font-bold text-blue-800 hover:underline cursor-pointer text-[11px]"
             >
-              Dismiss
+              Remove Ads · Go Elite
             </button>
           </div>
         </div>
       )}
 
-      {feed?.upstreamWarning && (
-        <div className="mx-auto w-full max-w-[1320px] px-4 sm:px-8 mb-4">
-          <div className="border border-claret/40 bg-claret-tint px-4 py-2.5 text-xs text-claret">
-            {feed.upstreamWarning}
+      {/* Status Notice */}
+      {bannerNotice && (
+        <div className="mx-auto w-full max-w-[1400px] px-3 sm:px-6 pt-3">
+          <div className="flex items-center justify-between bg-blue-900 text-white px-4 py-2 text-xs font-medium">
+            <span>{bannerNotice}</span>
+            <button
+              onClick={() => setBannerNotice(null)}
+              className="font-mono text-blue-200 hover:text-white cursor-pointer"
+            >
+              Dismiss ✕
+            </button>
           </div>
         </div>
       )}
 
-      {/* Main Broadsheet 2-Column Layout (8-Col Wire + Hairline Rule + 4-Col Market Diary) */}
-      <main className="mx-auto w-full max-w-[1320px] flex-1 px-4 sm:px-8 py-4">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
-          {/* MAIN WIRE COLUMN (8 COLS) */}
-          <section className="lg:col-span-8">
-            {/* Search & Editorial Filter Strip */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 mb-6 border-b border-paper-rule">
-              <div className="relative flex-1">
-                <label htmlFor="wire-search" className="sr-only">
-                  Search companies, tickers, or wire topics
-                </label>
-                <input
-                  id="wire-search"
-                  type="text"
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="Search company, ticker, or keyword (e.g. NVIDIA, Federal Reserve, M&A)..."
-                  className="w-full border border-paper-rule bg-paper-light px-3.5 py-2 text-xs text-ink placeholder-ink-muted focus:border-ink focus:outline-none"
-                />
-                {searchInput && (
-                  <button
-                    onClick={() => setSearchInput("")}
-                    aria-label="Clear search"
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-mono text-ink-muted hover:text-ink cursor-pointer"
-                  >
-                    Clear
-                  </button>
-                )}
+      {/* MAIN CONTENT CONTAINER */}
+      <main className="mx-auto w-full max-w-[1400px] flex-1 px-3 sm:px-6 py-5">
+        {activeView === "heatmap" && (
+          <FinvizHeatmap
+            stocks={stocks}
+            articles={articles}
+            planTier={planTier}
+            partnerUrl={primaryBrokerUrl}
+            onOpenStory={(art) => setSelectedArticle(art)}
+            onFilterWireByTicker={handleFilterWireByTicker}
+            onOpenPaywall={openPaywall}
+          />
+        )}
+
+        {activeView === "screener" && (
+          <QuantScreenerView
+            stocks={stocks}
+            planTier={planTier}
+            partnerUrl={primaryBrokerUrl}
+            onFilterWireByTicker={handleFilterWireByTicker}
+            onOpenPaywall={openPaywall}
+          />
+        )}
+
+        {activeView === "blindspots" && (
+          <BlindspotsView
+            articles={articles}
+            onOpenStory={(art) => setSelectedArticle(art)}
+          />
+        )}
+
+        {activeView === "brokers" && (
+          <BrokersAndEliteView
+            currentPlan={planTier}
+            partnerLinks={partnerLinks}
+            onSelectPlan={handleSelectPlan}
+            onOpenSettings={() => setVaultOpen(true)}
+          />
+        )}
+
+        {/* TAB 1: HOME NEWS PORTAL & DENSE FINVIZ LIVE WIRE */}
+        {activeView === "wire" && (
+          <div className="space-y-5">
+            {/* Desk Filter Strip */}
+            <div className="bg-white border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {SECTOR_PILLS.map((s) => {
+                  const active = sector === s.id && !searchInput;
+                  return (
+                    <button
+                      key={s.id}
+                      onClick={() => {
+                        setSearchInput("");
+                        setSector(s.id);
+                      }}
+                      className={`px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
+                        active
+                          ? "bg-slate-900 text-white"
+                          : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 text-xs">
-                <div
-                  role="group"
-                  aria-label="Filter by tone"
-                  className="inline-flex border border-paper-rule bg-paper-light"
-                >
+              <div className="flex items-center gap-2 text-xs">
+                <div className="inline-flex border border-slate-300 bg-slate-50">
                   {(
                     [
                       { id: "all", label: "All" },
-                      { id: "positive", label: "Positive" },
-                      { id: "negative", label: "Negative" },
+                      { id: "positive", label: "Bullish" },
+                      { id: "negative", label: "Bearish" },
                     ] as const
-                  ).map((tab) => (
+                  ).map((p) => (
                     <button
-                      key={tab.id}
-                      onClick={() => setPolarityFilter(tab.id)}
-                      className={`px-2.5 py-1.5 text-xs cursor-pointer ${
-                        polarityFilter === tab.id
-                          ? "bg-ink text-paper-light font-medium"
-                          : "text-ink-body hover:text-ink"
+                      key={p.id}
+                      onClick={() => setPolarityFilter(p.id)}
+                      className={`px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                        polarityFilter === p.id
+                          ? "bg-blue-700 text-white"
+                          : "text-slate-700 hover:text-slate-900"
                       }`}
                     >
-                      {tab.label}
+                      {p.label}
                     </button>
                   ))}
                 </div>
 
                 <button
-                  onClick={handleToggleTier1}
-                  className={`border px-3 py-1.5 text-xs transition cursor-pointer ${
+                  onClick={() => {
+                    if (planTier === "free") {
+                      openPaywall(
+                        "Filtering exclusively to Tier-1 Publications (OPR ≥ 8.0) is a FinScope Elite feature."
+                      );
+                      return;
+                    }
+                    setTier1Only((v) => !v);
+                  }}
+                  className={`border px-2.5 py-1 font-semibold cursor-pointer ${
                     tier1Only && planTier !== "free"
-                      ? "border-ink bg-ink text-paper-light font-medium"
-                      : "border-paper-rule bg-paper-light text-ink-body hover:border-ink"
+                      ? "border-blue-700 bg-blue-700 text-white"
+                      : "border-slate-300 bg-white text-slate-700 hover:border-slate-800"
                   }`}
                 >
-                  Major Press Only{planTier === "free" ? " (Pro)" : ""}
+                  Tier-1 Only{planTier === "free" ? " (Elite)" : ""}
                 </button>
               </div>
             </div>
 
-            {/* Dispatch Count Line */}
-            <div className="flex items-center justify-between text-[11px] uppercase tracking-[0.1em] text-ink-muted mb-5">
-              <span>
-                {DESK_SECTIONS.find((s) => s.id === sector)?.label || "Wire"} ·{" "}
-                {feed?.articles.length ?? 0} Dispatches Shown
-                {planTier === "free" ? " (Reader Limit: 5)" : ""}
-              </span>
-              <span className="font-mono normal-case tracking-normal">
-                per_page={feed?.requestedPerPage ?? 5}
-              </span>
-            </div>
-
-            {/* Dispatches List */}
-            {loading && !feed ? (
-              <div className="space-y-6 py-4">
-                {[1, 2, 3].map((n) => (
-                  <div
-                    key={n}
-                    className="h-36 border-b border-paper-rule bg-paper-warm/50 animate-pulse"
-                  />
-                ))}
-              </div>
-            ) : feed && feed.articles.length === 0 ? (
-              <div className="border border-paper-rule bg-paper-light p-8 text-center space-y-3">
-                <h2 className="font-serif text-xl text-ink">
-                  No dispatches matched your filter
-                </h2>
-                <p className="text-xs text-ink-body">
-                  Clear the active search term or switch back to All Dispatches.
-                </p>
-                <button
-                  onClick={() => {
-                    setSearchInput("");
-                    setPolarityFilter("all");
-                    setSector("all");
-                  }}
-                  className="border border-ink bg-ink px-4 py-2 text-xs font-semibold text-paper-light cursor-pointer"
-                >
-                  Reset Wire Filters
-                </button>
-              </div>
-            ) : (
-              <div className="divide-y divide-paper-rule">
-                {feed?.articles.map(
-                  (article: NormalizedArticle, index: number) => {
-                    const isLead = index === 0;
-                    const noteUnlocked = planTier !== "free" || index === 0;
-                    const tone = formatToneLabel(article.sentiment.score);
-                    const isSaved = savedIds.has(article.id);
-
-                    return (
-                      <article
-                        key={article.id}
-                        className={isLead ? "pb-7" : "py-6"}
-                      >
-                        {/* Kicker & Dateline */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] mb-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-semibold uppercase tracking-[0.1em] text-claret">
-                              {article.catalystType}
-                            </span>
-                            <span className="text-ink-faint">·</span>
-                            <span className="font-medium text-ink-body">
-                              {article.source.name}
-                            </span>
-                            <span className="font-mono text-ink-muted">
-                              (OPR {article.source.oprScore})
-                            </span>
-                            <span className="text-ink-faint">·</span>
-                            <span className="font-mono text-ink-muted">
-                              {formatRelativeTime(article.publishedAt)}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-3 font-mono tabular-nums">
-                            <span className={`font-medium ${tone.className}`}>
-                              {tone.text}
-                            </span>
-                            <button
-                              onClick={() => toggleSaveArticle(article.id)}
-                              className="text-ink-muted hover:text-ink underline cursor-pointer"
-                            >
-                              {isSaved ? "Saved" : "Save"}
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Serif Headline */}
-                        <h2
-                          className={`font-serif font-semibold text-ink leading-snug hover:text-claret transition ${
-                            isLead
-                              ? "text-2xl sm:text-[30px] leading-[1.2]"
-                              : "text-xl sm:text-[22px]"
+            {/* MAIN 12-COL PORTAL GRID (8-COL NEWS & WIRE + 4-COL MARKET SIDEBAR) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* LEFT 8 COLS: Visual Hero + 2x2 Sub-Grid + Dense Finviz Wire Table */}
+              <div className="lg:col-span-8 space-y-5">
+                {/* Featured Lead Story + Secondary Grid */}
+                {heroArticle && (
+                  <div className="bg-white border border-slate-200 overflow-hidden">
+                    <div
+                      onClick={() => setSelectedArticle(heroArticle)}
+                      className="grid grid-cols-1 md:grid-cols-12 cursor-pointer group"
+                    >
+                      <div className="md:col-span-6 relative min-h-[220px] bg-slate-900 overflow-hidden">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={heroArticle.imageUrl}
+                          alt={heroArticle.title}
+                          className="h-full w-full object-cover group-hover:scale-105 transition duration-300"
+                        />
+                        <span
+                          className={`absolute top-3 left-3 px-2 py-0.5 font-mono text-[11px] font-bold text-white ${
+                            heroArticle.sentiment.score >= 0.2
+                              ? "bg-green-700"
+                              : heroArticle.sentiment.score <= -0.2
+                              ? "bg-red-700"
+                              : "bg-slate-800"
                           }`}
                         >
-                          <a
-                            href={article.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            {article.title}
-                          </a>
-                        </h2>
+                          {heroArticle.sentiment.score >= 0 ? "+" : ""}
+                          {heroArticle.sentiment.score.toFixed(2)}{" "}
+                          {heroArticle.sentiment.marketSignal}
+                        </span>
+                      </div>
 
-                        {/* Excerpt */}
-                        <p className="mt-2.5 text-sm text-ink-body leading-relaxed">
-                          {article.snippet}
-                        </p>
+                      <div className="md:col-span-6 p-5 flex flex-col justify-between space-y-3">
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-bold uppercase tracking-wider text-blue-700">
+                              {heroArticle.catalystType}
+                            </span>
+                            <span className="font-mono text-slate-500">
+                              {heroArticle.source.name} ·{" "}
+                              {formatClockOrRelative(heroArticle.publishedAt)}
+                            </span>
+                          </div>
 
-                        {/* Referenced Companies Line */}
-                        {article.entities.length > 0 && (
-                          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                            <span className="text-ink-muted">Referenced:</span>
-                            {article.entities.map((ent) => (
-                              <button
-                                key={`${article.id}_${ent.name}`}
-                                onClick={() => setSearchInput(ent.name)}
-                                className="font-mono text-ink hover:text-claret underline decoration-paper-rule hover:decoration-claret underline-offset-2 cursor-pointer"
+                          <h1 className="font-serif text-xl sm:text-2xl font-bold text-slate-900 leading-snug group-hover:text-blue-700 transition">
+                            {heroArticle.title}
+                          </h1>
+
+                          <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">
+                            {heroArticle.snippet}
+                          </p>
+                        </div>
+
+                        <div className="space-y-2 pt-2 border-t border-slate-100">
+                          {/* Linked Tickers */}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {heroArticle.entities.slice(0, 4).map((e) => (
+                              <span
+                                key={e.name}
+                                className="bg-slate-100 border border-slate-200 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-800"
                               >
-                                {ent.ticker
-                                  ? `${ent.name} (${ent.ticker})`
-                                  : ent.name}
-                              </button>
+                                {e.ticker ? `$${e.ticker}` : e.name}
+                              </span>
                             ))}
                           </div>
-                        )}
 
-                        {/* Editorial Desk Note */}
-                        <div className="mt-4 border-l-2 border-claret pl-3.5 py-0.5">
-                          {noteUnlocked ? (
-                            <p className="font-serif italic text-sm text-ink-body leading-relaxed">
-                              <strong className="not-italic font-sans text-[11px] uppercase tracking-[0.08em] text-claret mr-2">
-                                Desk Note:
-                              </strong>
-                              {article.alphaTakeaway}
-                            </p>
-                          ) : (
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-xs text-ink-muted italic font-serif">
-                                Desk Note reserved for Professional subscribers.
-                              </span>
-                              <button
-                                onClick={() =>
-                                  openPaywall(
-                                    "Unlock Analyst Desk Notes across every wire story with a Professional subscription."
-                                  )
-                                }
-                                className="text-xs font-semibold text-claret underline hover:no-underline cursor-pointer"
-                              >
-                                Read Desk Note →
-                              </button>
+                          {/* Ground News Coverage Mini-Bar */}
+                          <div className="space-y-1">
+                            <div className="h-1.5 w-full flex bg-slate-200 overflow-hidden">
+                              <div
+                                style={{
+                                  width: `${heroArticle.coverage.bullishPct}%`,
+                                }}
+                                className="bg-green-700"
+                              />
+                              <div
+                                style={{
+                                  width: `${heroArticle.coverage.neutralPct}%`,
+                                }}
+                                className="bg-slate-400"
+                              />
+                              <div
+                                style={{
+                                  width: `${heroArticle.coverage.bearishPct}%`,
+                                }}
+                                className="bg-red-700"
+                              />
                             </div>
-                          )}
-                        </div>
-                      </article>
-                    );
-                  }
-                )}
-              </div>
-            )}
-
-            {/* Classic Broadsheet Subscriber Gate Below Story #5 */}
-            {planTier === "free" && feed && (
-              <div className="mt-6 border-t-2 border-b border-ink bg-paper-light p-6 sm:p-8 space-y-5">
-                <div className="space-y-1">
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-claret">
-                    Subscriber Dispatches ·{" "}
-                    <code className="font-mono">per_page=5</code> Reader Limit
-                    Reached
-                  </p>
-                  <h3 className="font-serif text-2xl font-semibold text-ink">
-                    Continue reading today&apos;s wire
-                  </h3>
-                  <p className="text-xs text-ink-body max-w-xl leading-relaxed">
-                    {feed.lockedPreviewCount + 17} additional dispatches are on
-                    the desk wire in this window. Professional subscribers
-                    receive 25-story live sweeps, major-publication filters, and
-                    CSV ledger exports.
-                  </p>
-                </div>
-
-                {/* Held Subscriber Wire Rows */}
-                <div className="border-t border-paper-rule divide-y divide-paper-rule">
-                  {feed.lockedTeasers.map((t) => {
-                    const tone = formatToneLabel(t.sentimentScore);
-                    return (
-                      <div
-                        key={t.id}
-                        onClick={() =>
-                          openPaywall(
-                            "Subscribe to Professional ($29/mo) to read held subscriber dispatches."
-                          )
-                        }
-                        className="py-2.5 flex items-center justify-between gap-4 text-xs cursor-pointer hover:bg-paper transition px-1"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="font-semibold uppercase tracking-wider text-[10px] text-claret shrink-0">
-                            {t.catalystType}
-                          </span>
-                          <span className="font-mono text-ink font-medium shrink-0">
-                            [{t.entityHint}]
-                          </span>
-                          <span className="text-ink-muted truncate font-serif italic">
-                            Subscriber dispatch held — click to open edition
-                            options
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-3 shrink-0 font-mono text-[11px] tabular-nums">
-                          <span className={tone.className}>{tone.text}</span>
-                          <span className="text-ink-muted">{t.publishedAgo}</span>
+                            <div className="flex justify-between text-[10px] font-mono text-slate-500">
+                              <span>
+                                {heroArticle.coverage.outletCount} sources (
+                                {heroArticle.coverage.bullishPct}% Bull /{" "}
+                                {heroArticle.coverage.bearishPct}% Bear)
+                              </span>
+                              <span className="font-sans font-bold text-blue-700">
+                                Open Story Dossier →
+                              </span>
+                            </div>
+                          </div>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
+                    </div>
 
-                <div className="pt-1 flex flex-wrap items-center gap-4">
-                  <button
-                    onClick={() =>
-                      openPaywall(
-                        "Start a Professional subscription ($29/mo) to open full 25-dispatch sweeps."
-                      )
-                    }
-                    className="bg-claret px-5 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-claret-dark transition cursor-pointer"
-                  >
-                    Subscribe to Professional · $29/mo
-                  </button>
-                  <a
-                    href="#pricing"
-                    className="text-xs font-medium text-ink-body underline hover:text-ink"
-                  >
-                    Compare editions &amp; desk licensing
-                  </a>
-                </div>
-              </div>
-            )}
-          </section>
+                    {/* 2x2 Visual Sub-Features */}
+                    {secondaryGridArticles.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 border-t border-slate-200 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+                        {secondaryGridArticles.slice(0, 2).map((sub) => (
+                          <div
+                            key={sub.id}
+                            onClick={() => setSelectedArticle(sub)}
+                            className="p-4 flex gap-3.5 hover:bg-slate-50 cursor-pointer group transition"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={sub.imageUrl}
+                              alt={sub.title}
+                              className="h-20 w-24 object-cover shrink-0 border border-slate-200"
+                            />
+                            <div className="min-w-0 flex flex-col justify-between">
+                              <div>
+                                <div className="flex items-center gap-1.5 text-[10px] font-mono">
+                                  <span
+                                    className={`font-bold ${
+                                      sub.sentiment.score >= 0.2
+                                        ? "text-green-700"
+                                        : sub.sentiment.score <= -0.2
+                                        ? "text-red-700"
+                                        : "text-slate-600"
+                                    }`}
+                                  >
+                                    {sub.sentiment.score >= 0 ? "+" : ""}
+                                    {sub.sentiment.score.toFixed(2)}
+                                  </span>
+                                  <span className="text-slate-400">·</span>
+                                  <span className="text-slate-500 truncate">
+                                    {sub.source.name}
+                                  </span>
+                                </div>
+                                <h2 className="text-xs sm:text-sm font-bold text-slate-900 leading-snug line-clamp-2 group-hover:text-blue-700 mt-0.5">
+                                  {sub.title}
+                                </h2>
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500 mt-1">
+                                {formatClockOrRelative(sub.publishedAt)} ·{" "}
+                                {sub.coverage.outletCount} outlets
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-          {/* RIGHT SIDEBAR LEDGER (4 COLS WITH LEFT HAIRLINE DIVIDER) */}
-          <aside className="lg:col-span-4 lg:border-l lg:border-paper-rule lg:pl-8 space-y-8">
-            {/* 1. Market Tone Diary */}
-            <section aria-labelledby="market-diary-heading" className="space-y-3">
-              <div className="flex items-baseline justify-between border-b border-ink pb-1.5">
-                <h2
-                  id="market-diary-heading"
-                  className="text-xs font-bold uppercase tracking-[0.12em] text-ink"
-                >
-                  Market Tone Diary
-                </h2>
-                <span className="font-serif italic text-xs text-ink-muted">
-                  {metrics?.regimeLabel || "Balanced"}
-                </span>
-              </div>
+                {/* DENSE FINVIZ-STYLE CHRONOLOGICAL BREAKING NEWS WIRE TABLE */}
+                <div className="bg-white border border-slate-200">
+                  <div className="flex items-center justify-between border-b border-slate-200 bg-slate-900 text-white px-4 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                      <h2 className="text-xs font-bold uppercase tracking-wider">
+                        Real-Time Chronological Market Wire
+                      </h2>
+                    </div>
+                    <span className="font-mono text-[11px] text-slate-300">
+                      Click any headline to open Bull/Bear Dossier ·{" "}
+                      per_page={feed?.requestedPerPage ?? 5}
+                    </span>
+                  </div>
 
-              <table className="w-full text-xs font-mono tabular-nums">
-                <tbody className="divide-y divide-paper-rule">
-                  <tr>
-                    <td className="py-2 font-sans text-ink-body">
-                      Net Wire Tone (-1 to +1)
-                    </td>
-                    <td
-                      className={`py-2 text-right font-semibold ${
-                        (metrics?.netSentiment ?? 0) >= 0.15
-                          ? "text-ledger-up"
-                          : (metrics?.netSentiment ?? 0) <= -0.15
-                          ? "text-ledger-down"
-                          : "text-ink"
-                      }`}
-                    >
-                      {(metrics?.netSentiment ?? 0) > 0
-                        ? `+${metrics?.netSentiment.toFixed(2)}`
-                        : (metrics?.netSentiment ?? 0).toFixed(2)}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2 font-sans text-ink-body">
-                      Positive Dispatches
-                    </td>
-                    <td className="py-2 text-right text-ledger-up">
-                      {metrics?.bullishPct ?? 0}%
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2 font-sans text-ink-body">
-                      Neutral Dispatches
-                    </td>
-                    <td className="py-2 text-right text-ink-muted">
-                      {metrics?.neutralPct ?? 0}%
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2 font-sans text-ink-body">
-                      Negative Dispatches
-                    </td>
-                    <td className="py-2 text-right text-ledger-down">
-                      {metrics?.bearishPct ?? 0}%
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2 font-sans text-ink-body">
-                      Major Publications (OPR 8+)
-                    </td>
-                    <td className="py-2 text-right text-ink">
-                      {metrics?.tier1RatioPct ?? 0}%
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-100 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-600 text-left">
+                          <th className="py-2 px-3 font-bold w-20">Time</th>
+                          <th className="py-2 px-3 font-bold w-28">Source</th>
+                          <th className="py-2 px-3 font-bold">Headline</th>
+                          <th className="py-2 px-3 font-bold w-24">Ticker</th>
+                          <th className="py-2 px-3 font-bold text-right w-20">
+                            Sent
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {articles.map((art) => {
+                          const leadTicker =
+                            art.entities.find((e) => e.ticker)?.ticker ||
+                            art.entities[0]?.name.slice(0, 6).toUpperCase() ||
+                            "MKT";
+                          return (
+                            <tr
+                              key={art.id}
+                              onClick={() => setSelectedArticle(art)}
+                              className="hover:bg-blue-50/50 cursor-pointer transition"
+                            >
+                              <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                                {formatClockOrRelative(art.publishedAt)}
+                              </td>
+                              <td className="py-2.5 px-3 text-[11px] font-medium text-slate-700 truncate max-w-[115px]">
+                                {art.source.name}
+                              </td>
+                              <td className="py-2.5 px-3 font-semibold text-slate-900 hover:text-blue-700 leading-snug">
+                                {art.title}
+                              </td>
+                              <td className="py-2.5 px-3 font-mono text-[11px] font-bold text-blue-700">
+                                {leadTicker}
+                              </td>
+                              <td
+                                className={`py-2.5 px-3 text-right font-mono text-[11px] font-bold tabular-nums ${
+                                  art.sentiment.score >= 0.2
+                                    ? "text-green-700 bg-green-50/60"
+                                    : art.sentiment.score <= -0.2
+                                    ? "text-red-700 bg-red-50/60"
+                                    : "text-slate-600"
+                                }`}
+                              >
+                                {art.sentiment.score >= 0 ? "+" : ""}
+                                {art.sentiment.score.toFixed(2)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
 
-              {/* Restrained 4px Ink Proportion Bar */}
-              <div className="h-1.5 w-full bg-paper-warm flex">
-                <div
-                  style={{ width: `${metrics?.bullishPct ?? 50}%` }}
-                  className="bg-ledger-up"
-                />
-                <div
-                  style={{ width: `${metrics?.neutralPct ?? 20}%` }}
-                  className="bg-ink-faint"
-                />
-                <div
-                  style={{ width: `${metrics?.bearishPct ?? 30}%` }}
-                  className="bg-ledger-down"
-                />
-              </div>
-            </section>
-
-            {/* 2. Most Cited Companies Table */}
-            <section aria-labelledby="most-cited-heading" className="space-y-3">
-              <div className="flex items-baseline justify-between border-b border-ink pb-1.5">
-                <h2
-                  id="most-cited-heading"
-                  className="text-xs font-bold uppercase tracking-[0.12em] text-ink"
-                >
-                  Most Cited Companies
-                </h2>
-                <span className="text-[11px] text-ink-muted">Active Window</span>
-              </div>
-
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b border-paper-rule text-[10px] uppercase tracking-wider text-ink-muted text-left">
-                    <th className="pb-1.5 font-semibold">Entity</th>
-                    <th className="pb-1.5 font-semibold text-right">Cites</th>
-                    <th className="pb-1.5 font-semibold text-right">Tone</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-paper-rule">
-                  {(metrics?.topEntities || []).map((ent) => (
-                    <tr key={ent.name} className="hover:bg-paper-light">
-                      <td className="py-2">
-                        <button
-                          onClick={() => setSearchInput(ent.name)}
-                          className="text-left font-medium text-ink hover:text-claret cursor-pointer"
-                        >
-                          {ent.name}
-                          {ent.ticker && (
-                            <span className="ml-1.5 font-mono text-[11px] text-ink-muted">
-                              {ent.ticker}
-                            </span>
-                          )}
-                        </button>
-                      </td>
-                      <td className="py-2 text-right font-mono text-ink-muted tabular-nums">
-                        {ent.mentions}
-                      </td>
-                      <td
-                        className={`py-2 text-right font-mono font-medium tabular-nums ${
-                          ent.avgSentiment >= 0.15
-                            ? "text-ledger-up"
-                            : ent.avgSentiment <= -0.15
-                            ? "text-ledger-down"
-                            : "text-ink-muted"
-                        }`}
-                      >
-                        {ent.avgSentiment > 0
-                          ? `+${ent.avgSentiment.toFixed(2)}`
-                          : ent.avgSentiment.toFixed(2)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
-
-            {/* 3. Personal Watchlist */}
-            <section aria-labelledby="watchlist-heading" className="space-y-3">
-              <div className="flex items-baseline justify-between border-b border-ink pb-1.5">
-                <h2
-                  id="watchlist-heading"
-                  className="text-xs font-bold uppercase tracking-[0.12em] text-ink"
-                >
-                  Tracked Tickers
-                </h2>
-                <span className="font-mono text-[11px] text-ink-muted">
-                  {planTier === "free"
-                    ? `${watchlist.length}/2 Reader`
-                    : `${watchlist.length} Saved`}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {watchlist.map((sym) => {
-                  const isSelected =
-                    searchInput.toUpperCase() === sym.toUpperCase();
-                  return (
-                    <div
-                      key={sym}
-                      className={`inline-flex items-center gap-1.5 border px-2.5 py-1 text-xs font-mono ${
-                        isSelected
-                          ? "border-ink bg-ink text-paper-light"
-                          : "border-paper-rule bg-paper-light text-ink"
-                      }`}
-                    >
-                      <button
-                        onClick={() => setSearchInput(isSelected ? "" : sym)}
-                        className="font-medium cursor-pointer"
-                      >
-                        {sym}
-                      </button>
+                  {/* Freemium Wire Gate Below Free Rows */}
+                  {planTier === "free" && feed && (
+                    <div className="border-t-2 border-blue-700 bg-slate-50 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <div className="text-xs font-bold uppercase tracking-wider text-blue-800">
+                          +{feed.lockedPreviewCount + 16} Real-Time Wire
+                          Dispatches Held on Free Plan
+                        </div>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          FinScope Elite unlocks 25–50 live APITube wire rows per
+                          query, full Quant Screener scores, Bull/Bear theses,
+                          and ad-free trading views.
+                        </p>
+                      </div>
                       <button
                         onClick={() =>
-                          setWatchlist((prev) =>
-                            prev.filter((item) => item !== sym)
+                          openPaywall(
+                            "Unlock all 25+ live APITube dispatches and Quant Ratings with FinScope Elite."
                           )
                         }
-                        aria-label={`Remove ${sym} from tracked tickers`}
-                        className={`cursor-pointer ${
-                          isSelected
-                            ? "text-paper-light/70 hover:text-white"
-                            : "text-ink-muted hover:text-ledger-down"
-                        }`}
+                        className="shrink-0 bg-blue-700 hover:bg-blue-800 text-white px-4 py-2.5 text-xs font-bold uppercase tracking-wider cursor-pointer"
                       >
-                        ×
+                        Unlock Full Wire · $29/mo
                       </button>
                     </div>
-                  );
-                })}
+                  )}
+                </div>
               </div>
 
-              <form onSubmit={handleAddWatchlist} className="flex gap-2">
-                <label htmlFor="add-ticker-input" className="sr-only">
-                  Add ticker symbol
-                </label>
-                <input
-                  id="add-ticker-input"
-                  type="text"
-                  value={newTicker}
-                  onChange={(e) => setNewTicker(e.target.value)}
-                  placeholder={
-                    planTier === "free" && watchlist.length >= 2
-                      ? "Upgrade for 3+ symbols"
-                      : "Add symbol (e.g. MSFT)"
-                  }
-                  className="flex-1 border border-paper-rule bg-paper-light px-2.5 py-1.5 text-xs text-ink placeholder-ink-muted focus:border-ink focus:outline-none font-mono"
-                />
-                <button
-                  type="submit"
-                  className="border border-ink bg-paper-light px-3 py-1.5 text-xs font-semibold text-ink hover:bg-ink hover:text-paper-light transition cursor-pointer"
-                >
-                  Add
-                </button>
-              </form>
-            </section>
+              {/* RIGHT 4 COLS: Mini Finviz Map + Top Quant Movers + Daily Pre-Market Newsletter */}
+              <aside className="lg:col-span-4 space-y-5">
+                {/* 1. Mini Finviz Sector Heatmap Preview */}
+                <div className="bg-white border border-slate-200 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-slate-900">
+                      S&amp;P &amp; Crypto Heatmap
+                    </h2>
+                    <button
+                      onClick={() => setActiveView("heatmap")}
+                      className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      Expand Full Map →
+                    </button>
+                  </div>
 
-            {/* 4. Opening Bell Dispatch (Newsletter Lead Funnel) */}
-            <section
-              aria-labelledby="briefing-heading"
-              className="border border-ink bg-paper-light p-5 space-y-3"
-            >
-              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-claret">
-                Daily Morning Note
-              </p>
-              <h2
-                id="briefing-heading"
-                className="font-serif text-xl font-semibold text-ink leading-snug"
-              >
-                The 6:30 a.m. Opening Bell Briefing
-              </h2>
-              <p className="text-xs text-ink-body leading-relaxed">
-                Overnight corporate filings, European session movers, and tone
-                shifts sent before New York trading opens. Read by 4,820+
-                analysts and portfolio managers.
-              </p>
+                  <div
+                    onClick={() => setActiveView("heatmap")}
+                    className="grid grid-cols-4 gap-1 bg-slate-950 p-1.5 cursor-pointer"
+                  >
+                    {stocks.slice(0, 12).map((st) => (
+                      <div
+                        key={st.ticker}
+                        className={`py-2.5 px-1 text-center font-mono text-white ${
+                          st.changePct >= 2
+                            ? "bg-[#14532D]"
+                            : st.changePct >= 0.2
+                            ? "bg-[#15803D]"
+                            : st.changePct <= -1.5
+                            ? "bg-[#7F1D1D]"
+                            : st.changePct <= -0.2
+                            ? "bg-[#B91C1C]"
+                            : "bg-slate-700"
+                        }`}
+                      >
+                        <div className="text-[11px] font-bold leading-none">
+                          {st.ticker}
+                        </div>
+                        <div className="text-[10px] tabular-nums mt-0.5">
+                          {st.changePct >= 0 ? "+" : ""}
+                          {st.changePct.toFixed(1)}%
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
 
-              <form onSubmit={handleSubscribe} className="space-y-2 pt-1">
-                <label htmlFor="briefing-email" className="sr-only">
-                  Work email address
-                </label>
-                <input
-                  id="briefing-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@firm.com"
-                  className="w-full border border-ink/35 bg-white px-3 py-2 text-xs text-ink placeholder-ink-muted focus:border-ink focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={submittingEmail}
-                  className="w-full bg-ink py-2.5 text-xs font-semibold uppercase tracking-wider text-paper-light hover:bg-claret disabled:opacity-50 transition cursor-pointer"
-                >
-                  {submittingEmail ? "Registering..." : "Receive Morning Note"}
-                </button>
-              </form>
+                {/* 2. Seeking Alpha-Style Top Quant Ratings & Sparklines */}
+                <div className="bg-white border border-slate-200 p-4 space-y-3">
+                  <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-slate-900">
+                      Top Quant Sentiment Leaders
+                    </h2>
+                    <button
+                      onClick={() => setActiveView("screener")}
+                      className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      All 24 Stocks →
+                    </button>
+                  </div>
 
-              {subStatus && (
-                <p
-                  className={`text-xs ${
-                    subStatus.ok ? "text-ledger-up" : "text-ledger-down"
-                  }`}
-                >
-                  {subStatus.msg}
-                </p>
-              )}
-            </section>
+                  <div className="divide-y divide-slate-100">
+                    {topQuantMovers.map((st, idx) => {
+                      const unlocked = planTier !== "free" || idx < 4;
+                      return (
+                        <div
+                          key={st.ticker}
+                          onClick={() => handleFilterWireByTicker(st.ticker)}
+                          className="py-2 flex items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer px-1"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono text-xs font-bold text-blue-700">
+                                {st.ticker}
+                              </span>
+                              <span
+                                className={`font-mono text-[11px] font-semibold tabular-nums ${
+                                  st.changePct >= 0
+                                    ? "text-green-700"
+                                    : "text-red-700"
+                                }`}
+                              >
+                                {st.changePct >= 0 ? "+" : ""}
+                                {st.changePct.toFixed(2)}%
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              {st.name}
+                            </div>
+                          </div>
 
-            {/* 5. Underwriter Placement (Tasteful Editorial Sponsorship) */}
-            <section
-              aria-label="Issue underwriter"
-              className="border-y border-paper-rule py-4 space-y-1.5"
-            >
-              <p className="text-[10px] uppercase tracking-[0.14em] text-ink-muted">
-                Underwritten By
-              </p>
-              <p className="font-serif text-base font-semibold text-ink">
-                PrimeQuant Execution Services
-              </p>
-              <p className="text-xs text-ink-body leading-relaxed">
-                Direct-market equity and options routing across 140 global
-                venues with FIX execution reporting for institutional desks.
-              </p>
-              <a
-                href="#pricing"
-                className="inline-block pt-1 text-xs font-medium text-claret underline hover:no-underline"
-              >
-                Inquire about desk sponsorship →
-              </a>
-            </section>
+                          <Sparkline
+                            data={st.sparkline}
+                            positive={st.changePct >= 0}
+                            width={56}
+                            height={18}
+                          />
 
-            {/* 6. APITube Feed Technical Line */}
-            <div className="text-[11px] text-ink-muted space-y-1">
-              <div>
-                Wire powered by{" "}
-                <code className="font-mono text-ink">
-                  api.apitube.io/v1/news/everything
-                </code>{" "}
-                (Cache: {feed?.cacheStatus || "DEMO"}).
-              </div>
-              <button
-                onClick={() => setVaultOpen(true)}
-                className="text-ink underline hover:text-claret cursor-pointer"
-              >
-                Configure API key &amp; view cURL request
-              </button>
+                          <div className="text-right shrink-0">
+                            {unlocked ? (
+                              <span className="bg-green-700 text-white px-1.5 py-0.5 font-mono text-[10px] font-bold">
+                                {st.quantScore.toFixed(2)} Buy
+                              </span>
+                            ) : (
+                              <span className="border border-amber-400 bg-amber-50 text-amber-900 px-1.5 py-0.5 text-[10px] font-bold">
+                                Elite
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3. Pre-Market Daily Newsletter Lead Funnel */}
+                <div className="bg-slate-900 text-white p-5 space-y-3 border border-slate-800">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                    Free Daily Pre-Market Dispatch
+                  </div>
+                  <h2 className="text-base font-bold leading-snug">
+                    Get the 6:30 AM Wall Street Catalyst &amp; Quant Sheet
+                  </h2>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Top overnight upgrades, APITube sentiment surges, and S&amp;P
+                    heatmap movers in a 3-minute read before the bell.
+                  </p>
+
+                  <form onSubmit={handleSubscribe} className="space-y-2">
+                    <label htmlFor="rail-email-input" className="sr-only">
+                      Email address
+                    </label>
+                    <input
+                      id="rail-email-input"
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="Enter your work or trading email..."
+                      className="w-full bg-white text-slate-900 px-3 py-2 text-xs placeholder-slate-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={submittingEmail}
+                      className="w-full bg-blue-600 hover:bg-blue-500 py-2 text-xs font-bold uppercase tracking-wider text-white cursor-pointer"
+                    >
+                      {submittingEmail
+                        ? "Joining..."
+                        : "Join 14,200+ Daily Readers"}
+                    </button>
+                  </form>
+
+                  {subStatus && (
+                    <p
+                      className={`text-xs ${
+                        subStatus.ok ? "text-emerald-300" : "text-rose-300"
+                      }`}
+                    >
+                      {subStatus.msg}
+                    </p>
+                  )}
+                </div>
+
+                {/* 4. Featured Broker Affiliate Card (CPA Monetization) */}
+                <div className="bg-white border border-slate-200 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <span>Featured Trading Partner</span>
+                    <button
+                      onClick={() => setActiveView("brokers")}
+                      className="text-blue-700 hover:underline cursor-pointer"
+                    >
+                      Compare All 4 →
+                    </button>
+                  </div>
+                  <div className="text-sm font-bold text-slate-900">
+                    TradingView Plus — 30-Day Trial + $15 Credit
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Chart multi-timeframe volume profiles, custom alerts, and
+                    direct brokerage execution alongside FinScope news catalysts.
+                  </p>
+                  <a
+                    href={
+                      partnerLinks.tradingview || BROKER_PARTNERS[1].defaultUrl
+                    }
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="block w-full border border-slate-900 bg-slate-900 hover:bg-blue-700 hover:border-blue-700 text-white text-center py-2 text-xs font-bold transition"
+                  >
+                    Claim 30-Day Free Trial →
+                  </a>
+                </div>
+              </aside>
             </div>
-          </aside>
-        </div>
+          </div>
+        )}
       </main>
 
-      {/* Rate Card & Publisher Operating Ledger */}
-      <PricingAndProfitabilitySection
-        currentPlan={planTier}
-        onSelectPlan={handleSelectPlan}
-      />
-
-      {/* Broadsheet Colophon Footer */}
-      <footer className="border-t border-ink bg-paper-warm py-8 px-4 sm:px-8 mt-8">
-        <div className="mx-auto max-w-[1320px] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-ink-muted">
+      {/* Portal Footer */}
+      <footer className="bg-slate-900 text-slate-400 border-t border-slate-800 py-8 px-3 sm:px-6 mt-10">
+        <div className="mx-auto max-w-[1400px] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs">
           <div>
-            <span className="font-serif font-bold text-ink text-sm">
-              The Lombard Wire
+            <span className="font-black text-white text-sm">
+              FinScope Markets
             </span>{" "}
-            · Published with real-time dispatches from APITube News API.
+            · Real-Time News Wire, Heatmaps, Quant Ratings &amp; Broker
+            Comparisons. Powered by APITube News API.
           </div>
-          <div>
-            Market tone figures are for informational research only and do not
-            constitute investment advice.
+          <div className="text-[11px] text-slate-500">
+            Advertiser Disclosure: Partner brokerage links may earn referral
+            compensation at zero cost to you. Market data for research only.
           </div>
         </div>
       </footer>
 
+      {/* On-Site Story Intelligence Reader Drawer */}
+      <StoryReaderDrawer
+        article={selectedArticle}
+        stocks={stocks}
+        planTier={planTier}
+        partnerUrl={primaryBrokerUrl}
+        onClose={() => setSelectedArticle(null)}
+        onSelectTicker={handleFilterWireByTicker}
+        onOpenPaywall={openPaywall}
+      />
+
+      {/* Owner API & Affiliate Control Center */}
       <ApiVaultModal
         open={vaultOpen}
         onClose={() => setVaultOpen(false)}
@@ -1208,13 +1252,16 @@ export function TerminalDashboard() {
           feed?.curlPreview ||
           `curl -G "https://api.apitube.io/v1/news/everything" \\\n  -d "api_key=YOUR_API_KEY" \\\n  -d "per_page=5"`
         }
-        cacheStatus={feed?.cacheStatus || "DEMO"}
+        cacheStatus={feed?.cacheStatus || "PUBLIC_LIVE"}
+        partnerLinks={partnerLinks}
+        onSavePartnerLinks={handleSavePartnerLinks}
         onKeyUpdated={() => {
           refreshConfig();
           loadFeed();
         }}
       />
 
+      {/* FinScope Elite Paywall Modal */}
       <PaywallModal
         currentPlan={planTier}
         onSelectPlan={handleSelectPlan}

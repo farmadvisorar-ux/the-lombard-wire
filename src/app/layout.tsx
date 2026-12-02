@@ -23,9 +23,9 @@ const plexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "The Lombard Wire | Global Market Dispatches & Corporate Ledger",
+  title: "FinScope Markets | Live Financial Wire, Heatmaps, Quant Ratings & Media Bias",
   description:
-    "Live corporate news wire, publication-weighted tone readings, and desk notes for portfolio managers and research analysts.",
+    "Real-time market news wire, interactive sector & sentiment heatmaps, Seeking Alpha-style Quant stock ratings, and multi-source coverage analysis.",
 };
 
 export default function RootLayout({
@@ -38,7 +38,7 @@ export default function RootLayout({
       lang="en"
       className={`${newsreader.variable} ${jakarta.variable} ${plexMono.variable}`}
     >
-      <body className="min-h-screen bg-paper text-ink font-sans selection:bg-claret/15 selection:text-ink">
+      <body className="min-h-screen bg-slate-100 text-slate-900 font-sans selection:bg-blue-600/15 selection:text-slate-900">
         {children}
       </body>
     </html>

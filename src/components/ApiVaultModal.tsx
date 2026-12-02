@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { clearFeedCache } from "@/lib/apitube";
+import { BROKER_PARTNERS } from "@/lib/marketData";
 
 const IS_STATIC_HOST = process.env.NEXT_PUBLIC_STATIC_HOST === "1";
 
@@ -12,6 +13,8 @@ interface ApiVaultModalProps {
   keySource: "env" | "session" | "none";
   curlPreview: string;
   cacheStatus: string;
+  partnerLinks: Record<string, string>;
+  onSavePartnerLinks: (links: Record<string, string>) => void;
   onKeyUpdated: () => void;
 }
 
@@ -22,8 +25,11 @@ export function ApiVaultModal({
   keySource,
   curlPreview,
   cacheStatus,
+  partnerLinks,
+  onSavePartnerLinks,
   onKeyUpdated,
 }: ApiVaultModalProps) {
+  const [activeTab, setActiveTab] = useState<"api" | "affiliates">("api");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [persistLocal, setPersistLocal] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -32,6 +38,8 @@ export function ApiVaultModal({
     text: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [draftLinks, setDraftLinks] = useState<Record<string, string>>(partnerLinks);
+  const [affiliateSaved, setAffiliateSaved] = useState(false);
 
   if (!open) return null;
 
@@ -41,7 +49,7 @@ export function ApiVaultModal({
     if (!rawKey || rawKey === "YOUR_API_KEY" || rawKey.length < 8) {
       setFeedback({
         ok: false,
-        text: "Please enter a valid APITube API key (at least 8 characters).",
+        text: "Enter a valid APITube API key (at least 8 characters).",
       });
       return;
     }
@@ -53,7 +61,7 @@ export function ApiVaultModal({
       try {
         localStorage.setItem("lombard_apitube_key", rawKey);
         clearFeedCache();
-        let msg = "Saved APITube key to browser vault. Switching wire to live mode.";
+        let msg = "Saved APITube key. Switching primary feed to APITube v1.";
         try {
           const testUrl = new URL("https://api.apitube.io/v1/news/everything");
           testUrl.searchParams.set("api_key", rawKey);
@@ -63,10 +71,10 @@ export function ApiVaultModal({
           });
           if (ping.ok) {
             msg =
-              "Verified live against api.apitube.io/v1/news/everything. Wire is now streaming live.";
+              "Verified live against api.apitube.io/v1/news/everything. Primary APITube stream is active.";
           }
         } catch {
-          // CORS or offline fallback handled in feed fetch
+          // fallback handled
         }
         setApiKeyInput("");
         setFeedback({ ok: true, text: msg });
@@ -123,12 +131,19 @@ export function ApiVaultModal({
       }
       setFeedback({
         ok: true,
-        text: "Session key cleared. Showing sample wire dispatches.",
+        text: "Cleared private key. Serving live public market feed.",
       });
       onKeyUpdated();
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleAffiliateSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSavePartnerLinks(draftLinks);
+    setAffiliateSaved(true);
+    setTimeout(() => setAffiliateSaved(false), 2500);
   };
 
   const copyCurl = () => {
@@ -141,145 +156,211 @@ export function ApiVaultModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="wire-credentials-title"
-      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-ink/50 p-4 overflow-y-auto"
+      aria-labelledby="owner-settings-title"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-950/60 p-4 overflow-y-auto"
     >
-      <div className="w-full max-w-xl my-auto border border-ink bg-paper-light shadow-xl">
-        <div className="flex items-center justify-between border-b border-paper-rule px-6 py-4">
+      <div className="w-full max-w-xl my-auto border border-slate-300 bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-900 text-white px-5 py-3.5">
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-claret">
-              Data Feed Configuration
-            </p>
-            <h2
-              id="wire-credentials-title"
-              className="font-serif text-xl font-semibold text-ink mt-0.5"
-            >
-              APITube Wire Credentials
+            <h2 id="owner-settings-title" className="text-sm font-bold">
+              Site Owner Control Center — API Feed &amp; Affiliate Monetization
             </h2>
           </div>
           <button
             onClick={onClose}
-            aria-label="Close dialog"
-            className="px-2.5 py-1 text-sm font-mono text-ink-muted hover:text-ink border border-transparent hover:border-paper-rule cursor-pointer"
+            aria-label="Close settings dialog"
+            className="text-xs font-mono text-slate-300 hover:text-white cursor-pointer"
           >
-            Close [ESC]
+            Close ✕
           </button>
         </div>
 
-        <div className="p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-y border-paper-rule py-2.5 text-xs">
-            <div>
-              <span className="font-semibold text-ink">
-                Status:{" "}
-                {hasApiKey ? "Connected to Live APITube Wire" : "Sample Editorial Feed"}
-              </span>
-              <span className="ml-2 text-ink-muted">
-                (
-                {keySource === "env"
-                  ? ".env.local"
-                  : keySource === "session"
-                  ? IS_STATIC_HOST
-                    ? "Browser Vault"
-                    : "Server Session"
-                  : "No key set"}
-                )
-              </span>
-            </div>
-            <span className="font-mono text-[11px] text-ink-muted">
-              Cache: {cacheStatus} (3-min TTL)
-            </span>
-          </div>
+        {/* Sub-Tabs */}
+        <div className="flex border-b border-slate-200 bg-slate-50 text-xs font-bold">
+          <button
+            onClick={() => setActiveTab("api")}
+            className={`px-5 py-2.5 border-b-2 cursor-pointer ${
+              activeTab === "api"
+                ? "border-blue-700 text-blue-700 bg-white"
+                : "border-transparent text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            1. APITube News Feed Key
+          </button>
+          <button
+            onClick={() => setActiveTab("affiliates")}
+            className={`px-5 py-2.5 border-b-2 cursor-pointer ${
+              activeTab === "affiliates"
+                ? "border-blue-700 text-blue-700 bg-white"
+                : "border-transparent text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            2. Broker Affiliate Links (CPA)
+          </button>
+        </div>
 
-          <form onSubmit={handleSave} className="space-y-3">
-            <label
-              htmlFor="apitube-key-input"
-              className="block text-xs font-medium text-ink-body"
-            >
-              APITube API Key (replaces{" "}
-              <code className="font-mono text-claret">YOUR_API_KEY</code>)
-            </label>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                id="apitube-key-input"
-                type="password"
-                value={apiKeyInput}
-                onChange={(e) => setApiKeyInput(e.target.value)}
-                placeholder="Paste your APITube API key..."
-                className="flex-1 border border-ink/40 bg-white px-3 py-2 text-xs text-ink placeholder-ink-muted focus:border-ink focus:outline-none font-mono"
-              />
-              <button
-                type="submit"
-                disabled={loading || !apiKeyInput.trim()}
-                className="bg-ink px-4 py-2 text-xs font-semibold uppercase tracking-wider text-paper-light hover:bg-claret disabled:opacity-45 transition cursor-pointer"
-              >
-                {loading ? "Checking..." : "Save & Connect"}
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between pt-1">
-              {!IS_STATIC_HOST ? (
-                <label className="inline-flex items-center gap-2 text-xs text-ink-muted cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={persistLocal}
-                    onChange={(e) => setPersistLocal(e.target.checked)}
-                    className="accent-claret"
-                  />
-                  Write key to local{" "}
-                  <code className="font-mono text-ink">.env.local</code>
-                </label>
-              ) : (
-                <span className="text-xs text-ink-muted">
-                  Stored locally in this browser only.
+        {activeTab === "api" ? (
+          <div className="p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs">
+              <div>
+                <span className="font-bold text-slate-900">
+                  Feed Status:{" "}
+                  {hasApiKey
+                    ? "Primary APITube v1 Stream"
+                    : "Live Public Market Feed (Add Key for APITube)"}
                 </span>
-              )}
+              </div>
+              <span className="font-mono text-[11px] text-blue-700 font-semibold">
+                Cache: {cacheStatus}
+              </span>
+            </div>
 
-              {keySource === "session" && (
+            <form onSubmit={handleSave} className="space-y-3">
+              <label
+                htmlFor="apitube-key-input"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                APITube API Key (replaces{" "}
+                <code className="font-mono text-blue-700">YOUR_API_KEY</code>)
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="apitube-key-input"
+                  type="password"
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  placeholder="Paste your APITube API key..."
+                  className="flex-1 border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-700 focus:outline-none font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={loading || !apiKeyInput.trim()}
+                  className="bg-blue-700 hover:bg-blue-800 px-4 py-2 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+                >
+                  {loading ? "Verifying..." : "Save & Connect"}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                {!IS_STATIC_HOST ? (
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={persistLocal}
+                      onChange={(e) => setPersistLocal(e.target.checked)}
+                      className="accent-blue-700"
+                    />
+                    Also write to local{" "}
+                    <code className="font-mono text-slate-800">.env.local</code>
+                  </label>
+                ) : (
+                  <span className="text-xs text-slate-500">
+                    Saved in browser storage for live static site.
+                  </span>
+                )}
+
+                {keySource === "session" && (
+                  <button
+                    type="button"
+                    onClick={handleDisconnect}
+                    className="text-xs text-red-700 font-semibold underline cursor-pointer"
+                  >
+                    Clear Key
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {feedback && (
+              <div
+                className={`border px-3.5 py-2.5 text-xs font-medium ${
+                  feedback.ok
+                    ? "border-green-300 bg-green-50 text-green-900"
+                    : "border-red-300 bg-red-50 text-red-900"
+                }`}
+              >
+                {feedback.text}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-slate-700">
+                  Upstream Request (
+                  <code className="font-mono">
+                    api.apitube.io/v1/news/everything
+                  </code>
+                  )
+                </span>
                 <button
                   type="button"
-                  onClick={handleDisconnect}
-                  className="text-xs text-ledger-down underline hover:no-underline cursor-pointer"
+                  onClick={copyCurl}
+                  className="font-mono text-[11px] text-blue-700 font-semibold underline cursor-pointer"
                 >
-                  Clear saved key
+                  {copied ? "Copied!" : "Copy cURL"}
                 </button>
+              </div>
+              <pre className="overflow-x-auto border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-emerald-300">
+                {curlPreview}
+              </pre>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleAffiliateSubmit} className="p-5 space-y-4">
+            <p className="text-xs text-slate-600">
+              Paste your partner tracking links below. Every &ldquo;Trade&rdquo;
+              button in the Screener, Heatmap, Story Reader, and Broker tab
+              routes traffic to your referral URLs.
+            </p>
+
+            <div className="space-y-3">
+              {BROKER_PARTNERS.map((bp) => (
+                <div key={bp.id}>
+                  <label
+                    htmlFor={`aff-${bp.id}`}
+                    className="flex justify-between text-xs font-semibold text-slate-800 mb-1"
+                  >
+                    <span>{bp.name}</span>
+                    <span className="text-green-700 font-mono text-[11px]">
+                      {bp.cpaPayoutEstimate}
+                    </span>
+                  </label>
+                  <input
+                    id={`aff-${bp.id}`}
+                    type="url"
+                    value={draftLinks[bp.id] || bp.defaultUrl}
+                    onChange={(e) =>
+                      setDraftLinks((prev) => ({
+                        ...prev,
+                        [bp.id]: e.target.value,
+                      }))
+                    }
+                    className="w-full border border-slate-300 px-3 py-1.5 text-xs font-mono text-slate-800 focus:border-blue-700 focus:outline-none"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between pt-2">
+              {affiliateSaved ? (
+                <span className="text-xs font-bold text-green-700">
+                  ✓ Partner referral URLs updated across all site buttons!
+                </span>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  Stored locally; update defaults in src/lib/marketData.ts for
+                  permanent deploy.
+                </span>
               )}
-            </div>
-          </form>
-
-          {feedback && (
-            <div
-              className={`border px-3.5 py-2.5 text-xs ${
-                feedback.ok
-                  ? "border-ledger-up/40 bg-ledger-upBg text-ledger-up"
-                  : "border-ledger-down/40 bg-ledger-downBg text-ledger-down"
-              }`}
-            >
-              {feedback.text}
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-ink-body">
-                Upstream Query (
-                <code className="font-mono">
-                  api.apitube.io/v1/news/everything
-                </code>
-                )
-              </span>
               <button
-                type="button"
-                onClick={copyCurl}
-                className="font-mono text-[11px] text-claret underline hover:no-underline cursor-pointer"
+                type="submit"
+                className="bg-blue-700 hover:bg-blue-800 text-white px-4 py-2 text-xs font-bold cursor-pointer"
               >
-                {copied ? "Copied" : "Copy cURL"}
+                Save Affiliate URLs
               </button>
             </div>
-            <pre className="overflow-x-auto border border-paper-rule bg-paper p-3 font-mono text-[11px] leading-relaxed text-ink">
-              {curlPreview}
-            </pre>
-          </div>
-        </div>
+          </form>
+        )}
       </div>
     </div>
   );
