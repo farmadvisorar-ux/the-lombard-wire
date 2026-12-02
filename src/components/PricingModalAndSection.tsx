@@ -171,7 +171,7 @@ export function PaywallModal({
                   }`}
                 >
                   <div>
-                    <div className="flex items-baseline justify-between border-b border-paper-rule pb-2.5">
+                    <div className="flex items-baseline justify-between gap-2 border-b border-paper-rule pb-2.5">
                       <h3 className="font-serif text-lg font-semibold text-ink">
                         {tier.name}
                       </h3>
