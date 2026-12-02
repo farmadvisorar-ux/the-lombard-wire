@@ -1,0 +1,43 @@
+{
+  "name": "AffiliatePartner",
+  "description": "Brokerage and research affiliate partners managed centrally on the backend.",
+  "type": "object",
+  "properties": {
+    "partner_id": {
+      "type": "string",
+      "description": "Short slug (e.g. ibkr, tradingview, public, coinbase)"
+    },
+    "name": {
+      "type": "string",
+      "description": "Display name of the brokerage or trading tool"
+    },
+    "category": {
+      "type": "string",
+      "description": "Partner category"
+    },
+    "cpa_payout": {
+      "type": "string",
+      "description": "Estimated CPA or revenue-share payout"
+    },
+    "bonus_headline": {
+      "type": "string",
+      "description": "Promotional signup offer headline"
+    },
+    "target_url": {
+      "type": "string",
+      "format": "uri",
+      "description": "Owner referral tracking URL"
+    },
+    "clicks": {
+      "type": "integer",
+      "default": 0,
+      "minimum": 0,
+      "description": "Total tracked outbound clicks"
+    }
+  },
+  "required": ["partner_id", "name", "target_url"],
+  "rls": {
+    "read": true,
+    "write": { "user_condition": { "role": "admin" } }
+  }
+}

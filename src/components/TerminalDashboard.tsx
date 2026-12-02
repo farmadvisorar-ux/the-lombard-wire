@@ -26,6 +26,7 @@ import { Sparkline } from "./Sparkline";
 import { StoryReaderDrawer } from "./StoryReaderDrawer";
 
 const IS_STATIC_HOST = process.env.NEXT_PUBLIC_STATIC_HOST === "1";
+const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL || "";
 
 type MainViewTab = "wire" | "heatmap" | "screener" | "blindspots" | "brokers";
 
@@ -77,9 +78,8 @@ export function TerminalDashboard() {
   const [selectedArticle, setSelectedArticle] =
     useState<NormalizedArticle | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean>(false);
-  const [keySource, setKeySource] = useState<"env" | "session" | "none">(
-    "none"
-  );
+  const [keySource, setKeySource] = useState<string>("none");
+  const [leadCount, setLeadCount] = useState<number>(0);
   const [vaultOpen, setVaultOpen] = useState<boolean>(false);
   const [paywallOpen, setPaywallOpen] = useState<boolean>(false);
   const [paywallReason, setPaywallReason] = useState<string | null>(null);
@@ -179,11 +179,15 @@ export function TerminalDashboard() {
   }, []);
 
   const refreshConfig = useCallback(async () => {
-    if (IS_STATIC_HOST) {
+    if (IS_STATIC_HOST && !API_BASE) {
       const savedKey = localStorage.getItem("lombard_apitube_key")?.trim();
       const valid = Boolean(savedKey && savedKey !== "YOUR_API_KEY");
       setHasApiKey(valid);
-      setKeySource(valid ? "session" : "none");
+      setKeySource(valid ? "browser_vault" : "none");
+      const localSubs: string[] = JSON.parse(
+        localStorage.getItem("lombard_subscribers") || "[]"
+      );
+      setLeadCount(localSubs.length);
       const savedPlan = localStorage.getItem("lombard_plan") as PlanTier | null;
       if (savedPlan === "pro" || savedPlan === "desk") {
         setPlanTier(savedPlan);
@@ -191,11 +195,25 @@ export function TerminalDashboard() {
       return;
     }
     try {
-      const res = await fetch("/api/config");
-      if (res.ok) {
-        const data = await res.json();
+      const [cfgRes, affRes] = await Promise.all([
+        fetch(`${API_BASE}/api/config`),
+        fetch(`${API_BASE}/api/affiliates`),
+      ]);
+      if (cfgRes.ok) {
+        const data = await cfgRes.json();
         setHasApiKey(Boolean(data.hasApiKey));
         setKeySource(data.keySource || "none");
+        setLeadCount(Number(data.subscriberCount || 0));
+      }
+      if (affRes.ok) {
+        const affData = await affRes.json();
+        if (Array.isArray(affData.affiliates)) {
+          const mapped: Record<string, string> = {};
+          for (const item of affData.affiliates) {
+            mapped[item.id] = item.targetUrl;
+          }
+          setPartnerLinks((prev) => ({ ...prev, ...mapped }));
+        }
       }
     } catch {
       // ignore
@@ -374,10 +392,14 @@ export function TerminalDashboard() {
       return;
     }
     try {
-      const res = await fetch("/api/subscribe", {
+      const res = await fetch(`${API_BASE}/api/subscribe`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, focus: sector }),
+        body: JSON.stringify({
+          email,
+          focus: sector,
+          source: "premarket_brief_rail",
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
@@ -385,6 +407,7 @@ export function TerminalDashboard() {
       } else {
         setEmail("");
         setSubStatus({ ok: true, msg: data.message });
+        refreshConfig();
       }
     } catch {
       setSubStatus({ ok: false, msg: "Network error." });
@@ -393,8 +416,22 @@ export function TerminalDashboard() {
     }
   };
 
-  const primaryBrokerUrl =
-    partnerLinks.ibkr || BROKER_PARTNERS[0].defaultUrl;
+  const buildAffiliateHref = useCallback(
+    (partnerId: string, source: string, ticker?: string): string => {
+      if (!IS_STATIC_HOST || API_BASE) {
+        const qs = new URLSearchParams({ id: partnerId, source });
+        if (ticker) qs.set("ticker", ticker);
+        return `${API_BASE}/api/affiliates/go?${qs.toString()}`;
+      }
+      const fallback =
+        BROKER_PARTNERS.find((b) => b.id === partnerId)?.defaultUrl ||
+        BROKER_PARTNERS[0].defaultUrl;
+      return partnerLinks[partnerId] || fallback;
+    },
+    [partnerLinks]
+  );
+
+  const primaryBrokerUrl = buildAffiliateHref("ibkr", "portal_cta");
   const articles = feed?.articles || [];
   const heroArticle = articles[0] || null;
   const secondaryGridArticles = articles.slice(1, 5);
@@ -508,7 +545,7 @@ export function TerminalDashboard() {
               onClick={() => setVaultOpen(true)}
               className="border border-slate-300 bg-slate-50 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
             >
-              API &amp; Affiliates
+              Backend Admin{leadCount > 0 ? ` (${leadCount})` : ""}
             </button>
 
             <button
@@ -685,7 +722,9 @@ export function TerminalDashboard() {
           <BrokersAndEliteView
             currentPlan={planTier}
             partnerLinks={partnerLinks}
+            buildAffiliateHref={buildAffiliateHref}
             onSelectPlan={handleSelectPlan}
+            onOpenPaywall={openPaywall}
             onOpenSettings={() => setVaultOpen(true)}
           />
         )}
@@ -1198,9 +1237,7 @@ export function TerminalDashboard() {
                     direct brokerage execution alongside FinScope news catalysts.
                   </p>
                   <a
-                    href={
-                      partnerLinks.tradingview || BROKER_PARTNERS[1].defaultUrl
-                    }
+                    href={buildAffiliateHref("tradingview", "sidebar_card")}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="block w-full border border-slate-900 bg-slate-900 hover:bg-blue-700 hover:border-blue-700 text-white text-center py-2 text-xs font-bold transition"
@@ -1265,6 +1302,7 @@ export function TerminalDashboard() {
       <PaywallModal
         currentPlan={planTier}
         onSelectPlan={handleSelectPlan}
+        onLeadCaptured={refreshConfig}
         paywallReason={paywallReason}
         modalOpen={paywallOpen}
         onCloseModal={() => setPaywallOpen(false)}

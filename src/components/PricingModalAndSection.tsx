@@ -3,9 +3,13 @@
 import React, { useState } from "react";
 import { PlanTier } from "@/lib/types";
 
+const IS_STATIC_HOST = process.env.NEXT_PUBLIC_STATIC_HOST === "1";
+const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL || "";
+
 interface PaywallModalProps {
   currentPlan: PlanTier;
   onSelectPlan: (plan: PlanTier, billing: "monthly" | "annual") => Promise<void>;
+  onLeadCaptured?: () => void;
   paywallReason?: string | null;
   modalOpen?: boolean;
   onCloseModal?: () => void;
@@ -14,18 +18,51 @@ interface PaywallModalProps {
 export function PaywallModal({
   currentPlan,
   onSelectPlan,
+  onLeadCaptured,
   paywallReason,
   modalOpen,
   onCloseModal,
 }: PaywallModalProps) {
   const [billing, setBilling] = useState<"monthly" | "annual">("annual");
+  const [trialEmail, setTrialEmail] = useState<string>("");
+  const [emailError, setEmailError] = useState<string | null>(null);
   const [activatingPlan, setActivatingPlan] = useState<PlanTier | null>(null);
 
   if (!modalOpen) return null;
 
   const handleChoose = async (plan: PlanTier) => {
+    const cleanEmail = trialEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setEmailError(
+        "Enter your email address above to activate your Elite trial & alerts."
+      );
+      return;
+    }
+
+    setEmailError(null);
     setActivatingPlan(plan);
     try {
+      // Capture high-intent trial lead on backend first!
+      if (IS_STATIC_HOST && !API_BASE) {
+        const list = JSON.parse(
+          localStorage.getItem("lombard_subscribers") || "[]"
+        );
+        if (!list.includes(cleanEmail)) {
+          list.push(cleanEmail);
+          localStorage.setItem("lombard_subscribers", JSON.stringify(list));
+        }
+      } else {
+        await fetch(`${API_BASE}/api/subscribe`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: cleanEmail,
+            focus: plan === "desk" ? "Institutional Desk" : "FinScope Elite",
+            source: "elite_trial_modal",
+          }),
+        }).catch(() => null);
+      }
+      onLeadCaptured?.();
       await onSelectPlan(plan, billing);
       onCloseModal?.();
     } finally {
@@ -64,33 +101,56 @@ export function PaywallModal({
         </div>
 
         <div className="p-6 space-y-5">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <span className="text-xs text-slate-600 font-medium">
-              Instant preview activation enabled — test the full paid subscriber
-              experience in one click:
-            </span>
-            <div className="inline-flex border border-slate-300 bg-slate-100 p-0.5 text-xs">
-              <button
-                onClick={() => setBilling("monthly")}
-                className={`px-3 py-1 font-semibold cursor-pointer ${
-                  billing === "monthly"
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-700"
-                }`}
+          {/* Mandatory Trial Email Capture Box */}
+          <div className="bg-slate-50 border border-slate-200 p-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="elite-trial-email"
+                className="text-xs font-bold text-slate-900"
               >
-                Monthly
-              </button>
-              <button
-                onClick={() => setBilling("annual")}
-                className={`px-3 py-1 font-semibold cursor-pointer ${
-                  billing === "annual"
-                    ? "bg-blue-700 text-white"
-                    : "text-slate-700"
-                }`}
-              >
-                Annual (-34%)
-              </button>
+                Step 1: Enter your work or trading email to unlock instant
+                access
+              </label>
+              <div className="inline-flex border border-slate-300 bg-white p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setBilling("monthly")}
+                  className={`px-3 py-1 font-semibold cursor-pointer ${
+                    billing === "monthly"
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-700"
+                  }`}
+                >
+                  Monthly
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBilling("annual")}
+                  className={`px-3 py-1 font-semibold cursor-pointer ${
+                    billing === "annual"
+                      ? "bg-blue-700 text-white"
+                      : "text-slate-700"
+                  }`}
+                >
+                  Annual (-34%)
+                </button>
+              </div>
             </div>
+
+            <input
+              id="elite-trial-email"
+              type="email"
+              value={trialEmail}
+              onChange={(e) => {
+                setTrialEmail(e.target.value);
+                if (emailError) setEmailError(null);
+              }}
+              placeholder="trader@desk-or-firm.com"
+              className="w-full border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 placeholder-slate-400 focus:border-blue-700 focus:outline-none"
+            />
+            {emailError && (
+              <p className="text-xs font-semibold text-red-700">{emailError}</p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -126,7 +186,7 @@ export function PaywallModal({
                   ? "Activating..."
                   : currentPlan === "pro"
                   ? "Current Plan"
-                  : "Activate FinScope Elite →"}
+                  : "Start 7-Day Elite Trial →"}
               </button>
             </div>
 
@@ -162,7 +222,7 @@ export function PaywallModal({
                   ? "Activating..."
                   : currentPlan === "desk"
                   ? "Current Plan"
-                  : "Activate Desk License →"}
+                  : "Activate Desk Trial →"}
               </button>
             </div>
           </div>

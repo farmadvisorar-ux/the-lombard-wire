@@ -1,0 +1,7 @@
+{
+  "name": "FinScope Markets",
+  "description": "Financial news wire, Finviz-style market heatmaps, Quant stock screener, affiliate click tracker, and email subscriber CRM powered by APITube.",
+  "visibility": "public",
+  "entitiesDir": "./entities",
+  "functionsDir": "./functions"
+}

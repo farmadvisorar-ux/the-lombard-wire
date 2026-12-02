@@ -4,4 +4,5 @@ out/
 .env.local
 .env
 *.log
-data/subscribers.json
+data/
+base44/.app.jsonc

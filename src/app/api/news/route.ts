@@ -1,10 +1,12 @@
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
-import {
-  fetchTerminalIntelligence,
-  resolveConfiguredApiKey,
-} from "@/lib/apitube";
+import { fetchTerminalIntelligence } from "@/lib/apitube";
+import { CORS_HEADERS, getBackendApitubeKey } from "@/lib/backendStore";
 import { PlanTier } from "@/lib/types";
+
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
+}
 
 export async function GET(req: NextRequest) {
   const cookieStore = await cookies();
@@ -32,7 +34,7 @@ export async function GET(req: NextRequest) {
       ? polarityParam
       : "all";
 
-  const { key } = resolveConfiguredApiKey(sessionKey);
+  const { key } = await getBackendApitubeKey(sessionKey);
 
   const responsePayload = await fetchTerminalIntelligence({
     apiKey: key,
@@ -45,6 +47,7 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json(responsePayload, {
     headers: {
+      ...CORS_HEADERS,
       "Cache-Control": "private, max-age=15",
     },
   });

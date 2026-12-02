@@ -433,14 +433,17 @@ export function BlindspotsView({ articles, onOpenStory }: BlindspotsViewProps) {
 interface BrokersAndEliteProps {
   currentPlan: PlanTier;
   partnerLinks: Record<string, string>;
+  buildAffiliateHref: (partnerId: string, source: string) => string;
   onSelectPlan: (plan: PlanTier, billing: "monthly" | "annual") => Promise<void>;
+  onOpenPaywall: (reason: string) => void;
   onOpenSettings: () => void;
 }
 
 export function BrokersAndEliteView({
   currentPlan,
-  partnerLinks,
+  buildAffiliateHref,
   onSelectPlan,
+  onOpenPaywall,
   onOpenSettings,
 }: BrokersAndEliteProps) {
   const [billing, setBilling] = useState<"monthly" | "annual">("annual");
@@ -462,6 +465,14 @@ export function BrokersAndEliteView({
   const netMonthlyProfit = grossMonthlyRev - cachedApiCost;
 
   const chooseTier = async (plan: PlanTier) => {
+    if (plan !== "free") {
+      onOpenPaywall(
+        `Enter your email to activate your ${
+          plan === "desk" ? "Institutional Desk" : "FinScope Elite"
+        } access.`
+      );
+      return;
+    }
     setActivating(plan);
     try {
       await onSelectPlan(plan, billing);
@@ -497,7 +508,7 @@ export function BrokersAndEliteView({
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {BROKER_PARTNERS.map((partner) => {
-            const href = partnerLinks[partner.id] || partner.defaultUrl;
+            const href = buildAffiliateHref(partner.id, "brokers_directory");
             return (
               <div
                 key={partner.id}

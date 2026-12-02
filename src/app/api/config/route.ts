@@ -2,36 +2,62 @@ import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { promises as fs } from "fs";
 import path from "path";
-import { clearFeedCache, resolveConfiguredApiKey } from "@/lib/apitube";
+import { clearFeedCache } from "@/lib/apitube";
+import {
+  CORS_HEADERS,
+  getBackendApitubeKey,
+  isAuthorizedAdmin,
+  readBackendDb,
+  writeBackendDb,
+} from "@/lib/backendStore";
+
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
+}
 
 export async function GET() {
   const cookieStore = await cookies();
   const sessionKey = cookieStore.get("pulsealpha_apitube_key")?.value;
-  const resolved = resolveConfiguredApiKey(sessionKey);
+  const resolved = await getBackendApitubeKey(sessionKey);
+  const db = await readBackendDb();
 
-  const stripeConfigured = Boolean(
-    process.env.STRIPE_SECRET_KEY &&
-      (process.env.STRIPE_PRO_MONTHLY_PRICE_ID ||
-        process.env.STRIPE_DESK_MONTHLY_PRICE_ID)
+  const totalClicks = db.affiliates.reduce((acc, a) => acc + (a.clicks || 0), 0);
+
+  return NextResponse.json(
+    {
+      hasApiKey: Boolean(resolved.key),
+      keySource: resolved.source,
+      subscriberCount: db.subscribers.length,
+      totalAffiliateClicks: totalClicks,
+      adminPasskeyRequired: Boolean(process.env.ADMIN_PASSKEY?.trim()),
+    },
+    { headers: CORS_HEADERS }
   );
-
-  return NextResponse.json({
-    hasApiKey: Boolean(resolved.key),
-    keySource: resolved.source,
-    stripeConfigured,
-  });
 }
 
 export async function POST(req: NextRequest) {
+  if (!isAuthorizedAdmin(req.headers)) {
+    return NextResponse.json(
+      { ok: false, error: "Unauthorized: valid Admin Passkey required." },
+      { status: 401, headers: CORS_HEADERS }
+    );
+  }
+
   try {
     const body = await req.json();
     const action = String(body?.action || "save");
     const cookieStore = await cookies();
+    const db = await readBackendDb();
 
     if (action === "clear") {
+      db.apitubeApiKey = undefined;
+      await writeBackendDb(db);
       cookieStore.delete("pulsealpha_apitube_key");
       clearFeedCache();
-      return NextResponse.json({ ok: true, hasApiKey: false });
+      return NextResponse.json(
+        { ok: true, hasApiKey: false },
+        { headers: CORS_HEADERS }
+      );
     }
 
     const rawKey = String(body?.apiKey || "").trim();
@@ -39,15 +65,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           ok: false,
-          error: "Please enter a valid APITube API key (at least 8 characters).",
+          error: "Enter a valid APITube API key (at least 8 characters).",
         },
-        { status: 400 }
+        { status: 400, headers: CORS_HEADERS }
       );
     }
 
-    // Optional live ping against APITube v1 to verify key right away
     let verifiedLive = false;
-    let verifyMessage = "Saved key to secure server session.";
+    let verifyMessage =
+      "Saved APITube API key to backend database (never exposed to clients).";
     try {
       const testUrl = new URL("https://api.apitube.io/v1/news/everything");
       testUrl.searchParams.set("api_key", rawKey);
@@ -59,23 +85,17 @@ export async function POST(req: NextRequest) {
       if (ping.ok) {
         verifiedLive = true;
         verifyMessage =
-          "Verified live against api.apitube.io/v1/news/everything! Feed switched to LIVE mode.";
+          "Verified live against api.apitube.io/v1/news/everything! Backend is now serving live APITube data to all visitors.";
       } else {
-        verifyMessage = `Key saved, though APITube returned HTTP ${ping.status} on verification ping. Please double-check key permissions/quota.`;
+        verifyMessage = `Saved to backend store, though APITube returned HTTP ${ping.status} on verification ping.`;
       }
     } catch {
-      verifyMessage =
-        "Key saved to server session (network verification skipped).";
+      verifyMessage = "Saved APITube key to backend store.";
     }
 
-    cookieStore.set("pulsealpha_apitube_key", rawKey, {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24 * 30,
-    });
+    db.apitubeApiKey = rawKey;
+    await writeBackendDb(db);
 
-    // In local development, optionally persist to .env.local if requested
     if (body?.persistLocal && process.env.NODE_ENV !== "production") {
       try {
         const envPath = path.join(process.cwd(), ".env.local");
@@ -92,22 +112,25 @@ export async function POST(req: NextRequest) {
         await fs.writeFile(envPath, lines.join("\n") + "\n", "utf8");
         process.env.APITUBE_API_KEY = rawKey;
       } catch {
-        // Ignore filesystem errors in read-only environments
+        // ignore read-only fs
       }
     }
 
     clearFeedCache();
 
-    return NextResponse.json({
-      ok: true,
-      hasApiKey: true,
-      verifiedLive,
-      message: verifyMessage,
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        hasApiKey: true,
+        verifiedLive,
+        message: verifyMessage,
+      },
+      { headers: CORS_HEADERS }
+    );
   } catch {
     return NextResponse.json(
       { ok: false, error: "Invalid request payload." },
-      { status: 400 }
+      { status: 400, headers: CORS_HEADERS }
     );
   }
 }

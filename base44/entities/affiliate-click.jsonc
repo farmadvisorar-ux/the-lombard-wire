@@ -1,0 +1,26 @@
+{
+  "name": "AffiliateClick",
+  "description": "Server-side audit log of every outbound affiliate broker click.",
+  "type": "object",
+  "properties": {
+    "partner_id": {
+      "type": "string",
+      "description": "Partner identifier (ibkr, tradingview, public, coinbase)"
+    },
+    "ticker": {
+      "type": "string",
+      "description": "Optional ticker symbol being viewed when clicked"
+    },
+    "source": {
+      "type": "string",
+      "description": "UI placement that generated the click"
+    }
+  },
+  "required": ["partner_id"],
+  "rls": {
+    "create": true,
+    "read": { "user_condition": { "role": "admin" } },
+    "update": { "user_condition": { "role": "admin" } },
+    "delete": { "user_condition": { "role": "admin" } }
+  }
+}
